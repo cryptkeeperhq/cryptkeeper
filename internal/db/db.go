@@ -138,6 +138,7 @@ func createSchema(db *pg.DB) error {
 		`ALTER TABLE service_tokens ADD COLUMN IF NOT EXISTS resource_patterns jsonb`,
 		`ALTER TABLE service_tokens ADD COLUMN IF NOT EXISTS actions jsonb`,
 		`ALTER TABLE issued_certificates ADD COLUMN IF NOT EXISTS tags jsonb`,
+		`ALTER TABLE paths ADD COLUMN IF NOT EXISTS tags jsonb`,
 		`INSERT INTO tenants (id, name, description, default_backend_id, created_at) VALUES ('default', 'Default Tenant', 'Primary KMaaS tenant', 'postgres', NOW()) ON CONFLICT (id) DO NOTHING`,
 		`INSERT INTO role_bindings (id, tenant_id, principal_type, principal_id, role, created_by, created_at) VALUES ('bootstrap-admin', 'default', 'user', 'admin', 'admin', 'system', NOW()) ON CONFLICT (id) DO NOTHING`,
 	}

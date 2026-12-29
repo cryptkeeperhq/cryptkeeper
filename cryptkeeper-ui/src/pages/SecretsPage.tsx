@@ -1,8 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { FolderKey, Plus, Eye, EyeOff, AlertCircle, CheckCircle2, RefreshCw, Trash2, Radio, Search, Copy } from 'lucide-react';
+import { FolderKey, Plus, Eye, EyeOff, AlertCircle, CheckCircle2, RefreshCw, Trash2, Radio, Search, Copy, Tag } from 'lucide-react';
 import { api } from '../api';
 import { SecretItem, SecretPath } from '../types';
 import { TablePagination } from '../components/TablePagination';
+import { TagEditor } from '../components/TagEditor';
 
 interface SyncRule {
   id: string;
@@ -21,7 +22,7 @@ interface SyncRule {
 export const SecretsPage: React.FC = () => {
   const [paths, setPaths] = useState<SecretPath[]>([]);
   const [selectedPath, setSelectedPath] = useState<SecretPath | null>(null);
-  const [nsTab, setNsTab] = useState<'secrets' | 'sync'>('secrets');
+  const [nsTab, setNsTab] = useState<'secrets' | 'sync' | 'tags'>('secrets');
   const [secrets, setSecrets] = useState<SecretItem[]>([]);
   const [revealed, setRevealed] = useState<Record<string, boolean>>({});
   const [decryptedValues, setDecryptedValues] = useState<Record<string, string>>({});
@@ -392,16 +393,26 @@ export const SecretsPage: React.FC = () => {
                     <Radio className="w-3 h-3 text-emerald-400" />
                     External Sync ({pathSyncRules.length})
                   </button>
+                  <button
+                    onClick={() => setNsTab('tags')}
+                    className={`px-3 py-1 rounded-md flex items-center gap-1.5 transition ${
+                      nsTab === 'tags' ? 'bg-slate-800 text-white' : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    <Tag className="w-3 h-3 text-indigo-400" />
+                    Tags ({Object.keys(selectedPath.tags || {}).length})
+                  </button>
                 </div>
 
-                {nsTab === 'secrets' ? (
+                {nsTab === 'secrets' && (
                   <button
                     onClick={() => setShowSecretForm((v) => !v)}
                     className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-medium text-white flex items-center gap-1.5"
                   >
                     <Plus className="w-3.5 h-3.5" /> Add Secret
                   </button>
-                ) : (
+                )}
+                {nsTab === 'sync' && (
                   <button
                     onClick={() => setShowSyncForm((v) => !v)}
                     className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-medium text-white flex items-center gap-1.5"
@@ -615,6 +626,25 @@ export const SecretsPage: React.FC = () => {
                   ))}
                 </div>
               )}
+            </div>
+          )}
+
+          {nsTab === 'tags' && selectedPath && (
+            <div className="p-5">
+              <TagEditor
+                tags={selectedPath.tags || {}}
+                onSave={async (nextTags) => {
+                  setError('');
+                  try {
+                    const updated = await api.put<SecretPath>(`/paths/${selectedPath.id}/tags`, { tags: nextTags });
+                    setSelectedPath(updated);
+                    setPaths((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+                    setNotice(`Updated enterprise metadata tags for ${updated.path}`);
+                  } catch (err) {
+                    setError(err instanceof Error ? err.message : 'Failed to update namespace tags');
+                  }
+                }}
+              />
             </div>
           )}
         </div>

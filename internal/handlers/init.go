@@ -429,6 +429,7 @@ func (h *Handler) NewHandler() *mux.Router {
 	pathsRouter.Handle("", http.HandlerFunc(h.CreatePath)).Methods("POST")
 	pathsRouter.Handle("", http.HandlerFunc(h.UpdatePath)).Methods("PUT")
 	pathsRouter.Handle("/{pathID}", http.HandlerFunc(h.GetPath)).Methods("GET")
+	pathsRouter.Handle("/{pathID}/tags", h.RequirePermission("secret", "update", http.HandlerFunc(h.UpdatePathTags))).Methods("PATCH", "PUT")
 	pathsRouter.Handle("/{pathID}/permissions", http.HandlerFunc(h.GetPathPermissions)).Methods("GET")
 	pathsRouter.Handle("/{pathID}/deleted", http.HandlerFunc(h.GetDeletedSecrets)).Methods("GET")
 	// secretsRouter.Handle("/restore", h.CheckPermission(AccessLevelDelete, http.HandlerFunc(h.RestoreDeletedSecret))).Methods("POST")

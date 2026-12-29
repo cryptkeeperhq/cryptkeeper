@@ -70,6 +70,43 @@ func (h *Handler) UpdatePKICertificateTags(w http.ResponseWriter, r *http.Reques
 	respondWithJSON(w, cert)
 }
 
+func (h *Handler) UpdatePathTags(w http.ResponseWriter, r *http.Request) {
+	pathID := mux.Vars(r)["pathID"]
+	var body struct {
+		Tags map[string]string `json:"tags"`
+	}
+	if err := decodeJSONBody(w, r, &body); err != nil {
+		return
+	}
+	var p models.Path
+	if err := h.DB.Model(&p).Where("id = ?", pathID).First(); err != nil {
+		http.Error(w, "Namespace not found", http.StatusNotFound)
+		return
+	}
+	actor := actorFromRequest(r)
+	if !h.hasResourcePermission(actor, "secret", AccessLevelUpdate, p.Path) {
+		http.Error(w, "Access denied by RBAC policy", http.StatusForbidden)
+		return
+	}
+	p.Tags = body.Tags
+	p.UpdatedAt = time.Now().UTC()
+	if _, err := h.DB.Model(&p).Column("tags", "updated_at").Where("id = ?", p.ID).Update(); err != nil {
+		respondWithError(w, err)
+		return
+	}
+	if h.WAL != nil {
+		_, _ = h.WAL.Append("PATH_TAGS_UPDATE", "secret"+p.Path, actor, map[string]interface{}{
+			"path_id": p.ID, "tags": p.Tags,
+		})
+	}
+	if h.Webhooks != nil {
+		h.Webhooks.Dispatch("namespace.tags_updated", "secret"+p.Path, actor, p.Tags, map[string]interface{}{
+			"path_id": p.ID, "path": p.Path,
+		})
+	}
+	respondWithJSON(w, p)
+}
+
 // ============================================================================
 // CMDB Asset Inventory API (/api/inventory/v1/assets) & CycloneDX 1.6 CBOM
 // ============================================================================
@@ -190,6 +227,8 @@ func (h *Handler) collectCMDBAssets(assetTypeFilter, tagFilter, pqcFilter string
 					Algorithm: "AES-256-GCM",
 					State:     "Active",
 					Backend:   p.EngineType,
+					Owner:     p.Tags["owner"],
+					Tags:      p.Tags,
 					CreatedAt: p.CreatedAt,
 				})
 			}

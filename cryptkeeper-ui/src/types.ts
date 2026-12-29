@@ -84,6 +84,7 @@ export interface SecretPath {
   id: string;
   path: string;
   engine_type: string;
+  tags?: Record<string, string>;
   created_at?: string;
 }
 
