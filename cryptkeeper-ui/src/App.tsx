@@ -1,6 +1,5 @@
 import React, { useEffect, useState } from 'react';
 import {
-  Shield,
   LayoutDashboard,
   KeyRound,
   Database,
@@ -16,7 +15,9 @@ import {
   LogOut,
   Search,
   ChevronRight,
+  ChevronDown,
   Webhook,
+  ExternalLink,
 } from 'lucide-react';
 import { api, clearAuthSession, getToken, getUsername } from './api';
 import { LoginPage } from './pages/LoginPage';
@@ -81,10 +82,14 @@ export default function App() {
   });
   const [paletteOpen, setPaletteOpen] = useState<boolean>(false);
   const [sealed, setSealed] = useState<boolean>(false);
+  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
   const [theme, setTheme] = useState<'dark' | 'light'>(() => {
     const saved = localStorage.getItem('ck_theme');
     return saved === 'light' ? 'light' : 'dark';
   });
+
+  const toggleGroup = (label: string) =>
+    setCollapsedGroups((prev) => ({ ...prev, [label]: !prev[label] }));
 
   useEffect(() => {
     localStorage.setItem('ck_guide_open', String(guideOpen));
@@ -166,56 +171,93 @@ export default function App() {
 
   return (
     <div className="h-screen bg-slate-950 text-slate-100 flex overflow-hidden">
-      {/* Left Navigation Sidebar */}
-      <aside className="w-60 shrink-0 bg-slate-900/60 border-r border-slate-800/90 flex flex-col">
-        <div className="px-5 py-5 border-b border-slate-800/90 space-y-3">
-          <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-xl bg-indigo-500/15 border border-indigo-500/30 flex items-center justify-center">
-              <Shield className="w-5 h-5 text-indigo-400" />
-            </div>
-            <div>
-              <div className="text-sm font-semibold text-white leading-tight">CryptKeeper</div>
-              <div className="text-[11px] text-slate-400">v2 · PQC KMaaS + KMIP</div>
+      {/* Left Navigation Sidebar — Clean editorial docs style */}
+      <aside className="ck-sidebar w-64 shrink-0 bg-slate-900/60 border-r border-slate-800/80 flex flex-col">
+        <div className="px-4 pt-4 pb-3 space-y-3">
+          <div className="flex items-center justify-between px-1">
+            <div className="flex items-center gap-2.5">
+              <div className="w-7 h-7 rounded-lg bg-[#0078D4] text-white font-bold text-xs flex items-center justify-center shadow-sm">
+                CK
+              </div>
+              <span className="text-[15px] font-semibold tracking-tight text-white">CryptKeeper</span>
+              <span className="px-1.5 py-0.5 rounded-md bg-indigo-500/10 border border-indigo-500/20 text-[10px] font-semibold uppercase tracking-wider text-indigo-300">
+                v2
+              </span>
             </div>
           </div>
+
           <button
             onClick={() => setPaletteOpen(true)}
             className="w-full px-3 py-1.5 rounded-lg bg-slate-950/70 border border-slate-800 hover:border-indigo-500/40 text-xs text-slate-400 hover:text-white flex items-center justify-between transition"
           >
-            <span className="flex items-center gap-1.5">
-              <Search className="w-3.5 h-3.5" /> Quick command...
+            <span className="flex items-center gap-2">
+              <Search className="w-3.5 h-3.5 opacity-70" /> Search console...
             </span>
-            <kbd className="px-1.5 py-0.5 rounded bg-slate-800 text-[10px] font-mono text-slate-300">⌘K</kbd>
+            <kbd className="px-1.5 py-0.5 rounded bg-slate-800/80 text-[10px] font-mono text-slate-400">⌘K</kbd>
           </button>
         </div>
 
-        <nav className="flex-1 p-3 space-y-5 overflow-y-auto">
-          {NAV_GROUPS.map((group) => (
-            <div key={group.label} className="space-y-1">
-              <div className="px-3 pb-1 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-                {group.label}
-              </div>
-              {group.items.map(({ id, label, icon: Icon }) => (
+        <nav className="flex-1 px-3 py-2 space-y-4 overflow-y-auto">
+          {NAV_GROUPS.map((group) => {
+            const isCollapsed = !!collapsedGroups[group.label];
+            return (
+              <div key={group.label} className="space-y-0.5">
                 <button
-                  key={id}
-                  onClick={() => setTab(id)}
-                  className={`w-full flex items-center gap-3 px-3 py-2 rounded-xl text-sm font-medium transition ${
-                    tab === id
-                      ? 'bg-indigo-600/15 text-indigo-300 border border-indigo-500/30'
-                      : 'text-slate-400 hover:text-white hover:bg-slate-800/60 border border-transparent'
-                  }`}
+                  onClick={() => toggleGroup(group.label)}
+                  className="w-full flex items-center justify-between px-2.5 py-1 text-[12px] font-semibold text-slate-200 hover:text-white transition"
                 >
-                  <Icon className="w-4 h-4 shrink-0" />
-                  <span>{label}</span>
+                  <span>{group.label}</span>
+                  <ChevronDown
+                    className={`w-3.5 h-3.5 text-slate-500 transition-transform ${isCollapsed ? '-rotate-90' : ''}`}
+                  />
                 </button>
-              ))}
-            </div>
-          ))}
+                {!isCollapsed && (
+                  <div className="space-y-0.5 pt-0.5">
+                    {group.items.map(({ id, label, icon: Icon }) => (
+                      <button
+                        key={id}
+                        onClick={() => setTab(id)}
+                        className={`ck-nav-item w-full flex items-center gap-2.5 pl-3 pr-2.5 py-1.5 rounded-r-lg text-[13px] transition ${
+                          tab === id
+                            ? 'ck-nav-item-active'
+                            : 'text-slate-400 hover:text-white hover:bg-slate-800/50'
+                        }`}
+                      >
+                        <Icon className="w-3.5 h-3.5 shrink-0 opacity-80" />
+                        <span className="truncate">{label}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })}
         </nav>
 
-        <div className="p-4 border-t border-slate-800/90 flex items-center justify-between gap-2">
+        <div className="px-4 py-2.5 border-t border-slate-800/70 space-y-1 text-[12px]">
+          <a
+            href="https://vdplabs.dev/projects/cryptkeeper"
+            target="_blank"
+            rel="noreferrer"
+            className="flex items-center justify-between px-1.5 py-1 rounded-md text-slate-400 hover:text-white transition"
+          >
+            <span>Documentation</span>
+            <ExternalLink className="w-3 h-3 opacity-60" />
+          </a>
+          <a
+            href="https://github.com/cryptkeeperhq/cryptkeeper"
+            target="_blank"
+            rel="noreferrer"
+            className="flex items-center justify-between px-1.5 py-1 rounded-md text-slate-400 hover:text-white transition"
+          >
+            <span>GitHub: cryptkeeper</span>
+            <ExternalLink className="w-3 h-3 opacity-60" />
+          </a>
+        </div>
+
+        <div className="px-4 py-3 border-t border-slate-800/80 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-8 h-8 rounded-full bg-indigo-600 text-white text-xs font-semibold flex items-center justify-center shrink-0">
+            <div className="w-7 h-7 rounded-full bg-[#0078D4] text-white text-[11px] font-semibold flex items-center justify-center shrink-0">
               {initials}
             </div>
             <div className="min-w-0">
@@ -225,13 +267,13 @@ export default function App() {
               </div>
             </div>
           </div>
-          <div className="flex items-center gap-1">
+          <div className="flex items-center gap-0.5">
             <button
               onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
               title={theme === 'dark' ? 'Switch to Light theme' : 'Switch to Dark theme'}
-              className="p-2 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition"
+              className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition"
             >
-              {theme === 'dark' ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4 text-indigo-400" />}
+              {theme === 'dark' ? <Sun className="w-3.5 h-3.5 text-amber-400" /> : <Moon className="w-3.5 h-3.5 text-[#0078D4]" />}
             </button>
             <button
               onClick={() => {
@@ -239,33 +281,33 @@ export default function App() {
                 setAuthed(false);
               }}
               title="Sign out"
-              className="p-2 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition"
+              className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition"
             >
-              <LogOut className="w-4 h-4" />
+              <LogOut className="w-3.5 h-3.5" />
             </button>
           </div>
         </div>
       </aside>
 
-      {/* Center Column: Clean Breadcrumb Header + Scrollable Main Content + Persistent Bottom CLI Drawer */}
+      {/* Center Column: Clean Editorial Header + Scrollable Main Content + Persistent Bottom CLI Drawer */}
       <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
-        <div className="px-7 py-3 border-b border-slate-800/80 flex items-center justify-between shrink-0 bg-slate-900/40">
-          <div className="flex items-center gap-1.5 text-xs text-slate-400">
-            <span>{activeMeta.group}</span>
-            <ChevronRight className="w-3.5 h-3.5 opacity-60" />
+        <header className="ck-topbar px-8 py-3 border-b border-slate-800/80 flex items-center justify-between shrink-0 bg-slate-900/40">
+          <div className="flex items-center gap-1.5 text-xs">
+            <span className="text-indigo-400 font-medium">{activeMeta.group}</span>
+            <ChevronRight className="w-3.5 h-3.5 text-slate-500" />
             <span className="font-medium text-white">{activeMeta.label}</span>
           </div>
           {!guideOpen && (
             <button
               onClick={() => setGuideOpen(true)}
-              className="px-3 py-1 rounded-lg bg-slate-900 border border-slate-800 hover:border-indigo-500/40 text-xs text-indigo-300 flex items-center gap-1.5"
+              className="px-3 py-1 rounded-lg bg-slate-900 border border-slate-800 hover:border-indigo-500/40 text-xs text-indigo-300 flex items-center gap-1.5 transition"
             >
               <BookOpen className="w-3.5 h-3.5" /> Show Guide
             </button>
           )}
-        </div>
+        </header>
 
-        <main className="flex-1 min-w-0 p-7 overflow-y-auto">
+        <main className="flex-1 min-w-0 px-8 py-7 overflow-y-auto">
           <div className="max-w-6xl mx-auto">
             {tab === 'overview' && <OverviewPage onNavigate={setTab} />}
             {tab === 'kms' && <KmsPage />}

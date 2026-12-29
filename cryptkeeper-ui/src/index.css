@@ -11,6 +11,37 @@
   body {
     font-family: 'Murecho', 'Segoe UI', system-ui, -apple-system, sans-serif;
     @apply bg-slate-950 text-slate-100 transition-colors duration-200;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* Editorial serif headings matching vdplabs.dev/projects/cryptkeeper */
+  h1 {
+    font-family: 'Fraunces', Georgia, 'Times New Roman', serif;
+    font-variation-settings: 'opsz' 48, 'SOFT' 30;
+    letter-spacing: -0.025em;
+    font-weight: 600 !important;
+  }
+
+  h2 {
+    font-family: 'Fraunces', Georgia, 'Times New Roman', serif;
+    font-variation-settings: 'opsz' 28, 'SOFT' 30;
+    letter-spacing: -0.018em;
+    font-weight: 600 !important;
+  }
+
+  /* Refined enterprise tables */
+  table {
+    border-collapse: separate;
+    border-spacing: 0;
+  }
+
+  thead th {
+    font-weight: 600;
+    letter-spacing: 0.04em;
+  }
+
+  tbody tr {
+    transition: background-color 120ms ease;
   }
 
   code,
@@ -41,19 +72,42 @@ html.light .ck-backdrop {
   background-color: rgba(15, 23, 42, 0.24) !important;
 }
 
-/* Crisp Light Mode Surface & Typography Palette */
+/* Docs-inspired sidebar active item with crisp left accent bar */
+.ck-nav-item {
+  position: relative;
+  border-left: 2px solid transparent;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+.ck-nav-item-active {
+  border-left: 2px solid #0078d4;
+  background-color: rgba(0, 120, 212, 0.12);
+  color: #60a5fa;
+  font-weight: 500;
+}
+html.light .ck-nav-item-active {
+  border-left: 2px solid #0078d4 !important;
+  background-color: rgba(0, 120, 212, 0.08) !important;
+  color: #0063b1 !important;
+  font-weight: 600;
+}
+html.light .ck-nav-item:not(.ck-nav-item-active):hover {
+  background-color: #f4f6f9 !important;
+  color: #101828 !important;
+}
+
+/* Crisp Editorial Light Mode Palette (matching vdplabs.dev/projects/cryptkeeper) */
 html.light body,
 html.light .bg-slate-950 {
-  background-color: #f8fafc !important;
-  color: #0f172a !important;
+  background-color: #ffffff !important;
+  color: #101828 !important;
 }
 
 html.light .bg-slate-950\/90,
 html.light .bg-slate-950\/80,
 html.light .bg-slate-950\/70,
 html.light .bg-slate-950\/60 {
-  background-color: #f1f5f9 !important;
-  color: #0f172a !important;
+  background-color: #f9fafb !important;
+  color: #101828 !important;
 }
 
 html.light .bg-slate-900,
@@ -64,7 +118,21 @@ html.light .bg-slate-900\/60,
 html.light .bg-slate-900\/50,
 html.light .bg-slate-900\/40 {
   background-color: #ffffff !important;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.04);
+}
+
+html.light aside.ck-sidebar {
+  background-color: #fcfcfd !important;
+  box-shadow: none !important;
+}
+
+html.light header.ck-topbar {
+  background-color: #ffffff !important;
+  box-shadow: none !important;
+}
+
+html.light thead {
+  background-color: #f9fafb !important;
 }
 
 html.light .bg-slate-800,
@@ -72,8 +140,8 @@ html.light .bg-slate-800\/80,
 html.light .bg-slate-800\/60,
 html.light .bg-slate-800\/50,
 html.light .bg-slate-800\/40 {
-  background-color: #f1f5f9 !important;
-  color: #0f172a !important;
+  background-color: #f4f6f9 !important;
+  color: #101828 !important;
 }
 
 html.light .bg-slate-700 {
@@ -108,14 +176,14 @@ html.light .border-slate-800\/70,
 html.light .border-slate-800\/60,
 html.light .border-slate-800\/50,
 html.light .border-slate-700 {
-  border-color: #e2e8f0 !important;
+  border-color: #eaecf0 !important;
 }
 
 html.light .divide-slate-800 > :not([hidden]) ~ :not([hidden]),
 html.light .divide-slate-800\/80 > :not([hidden]) ~ :not([hidden]),
 html.light .divide-slate-800\/70 > :not([hidden]) ~ :not([hidden]),
 html.light .divide-slate-800\/60 > :not([hidden]) ~ :not([hidden]) {
-  border-color: #e2e8f0 !important;
+  border-color: #eaecf0 !important;
 }
 
 html.light .text-white,
