@@ -16,6 +16,7 @@ kmip:
   cert_file: "./scripts/certs/server.crt"
   key_file: "./scripts/certs/server.key"
   ca: "./scripts/certs/ca.pem"
+  require_client_cert: true
 
 wal:
   enabled: true

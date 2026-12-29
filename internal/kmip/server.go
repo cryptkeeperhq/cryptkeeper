@@ -21,12 +21,13 @@ import (
 
 // ServerConfig configures the OASIS KMIP 1.4/2.1 TLS/mTLS server.
 type ServerConfig struct {
-	Addr          string
-	CertFile      string
-	KeyFile       string
-	CAFile        string
-	TLSConfig     *tls.Config // Optional pre-built TLS config (useful for tests)
-	RequireClient bool
+	Addr             string
+	CertFile         string
+	KeyFile          string
+	CAFile           string
+	TLSConfig        *tls.Config // Optional pre-built TLS config (useful for tests)
+	RequireClient    bool
+	VerifyClientCert func(rawCerts [][]byte, extraRoots *x509.CertPool) error
 }
 
 // OperationLog records a recent KMIP operation for observability in the console.
@@ -90,7 +91,11 @@ func (s *Server) Start() error {
 		}
 		clientAuth := tls.VerifyClientCertIfGiven
 		if s.cfg.RequireClient {
-			clientAuth = tls.RequireAndVerifyClientCert
+			if s.cfg.VerifyClientCert != nil {
+				clientAuth = tls.RequireAnyClientCert
+			} else {
+				clientAuth = tls.RequireAndVerifyClientCert
+			}
 		}
 		var caPool *x509.CertPool
 		if s.cfg.CAFile != "" {
@@ -105,7 +110,16 @@ func (s *Server) Start() error {
 			MinVersion:   tls.VersionTLS12,
 			Certificates: []tls.Certificate{cert},
 			ClientAuth:   clientAuth,
-			ClientCAs:    caPool,
+		}
+		if s.cfg.RequireClient && s.cfg.VerifyClientCert != nil {
+			// Leave ClientCAs nil so TLS CertificateRequest allows certs issued by dynamically added PKI Sub-CAs;
+			// VerifyPeerCertificate enforces strict chain + ClientAuth EKU + live revocation verification.
+			verifyFn := s.cfg.VerifyClientCert
+			tlsCfg.VerifyPeerCertificate = func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
+				return verifyFn(rawCerts, caPool)
+			}
+		} else {
+			tlsCfg.ClientCAs = caPool
 		}
 	}
 

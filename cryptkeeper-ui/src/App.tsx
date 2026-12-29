@@ -11,6 +11,8 @@ import {
   Users,
   HardDrive,
   BookOpen,
+  Sun,
+  Moon,
   LogOut,
 } from 'lucide-react';
 import { clearAuthSession, getToken, getUsername } from './api';
@@ -51,6 +53,22 @@ export default function App() {
   const [username, setUsername] = useState<string>(getUsername());
   const [tab, setTabState] = useState<string>(getTabFromHash);
   const [guideOpen, setGuideOpen] = useState<boolean>(true);
+  const [theme, setTheme] = useState<'dark' | 'light'>(() => {
+    const saved = localStorage.getItem('ck_theme');
+    return saved === 'light' ? 'light' : 'dark';
+  });
+
+  useEffect(() => {
+    const root = document.documentElement;
+    if (theme === 'light') {
+      root.classList.remove('dark');
+      root.classList.add('light');
+    } else {
+      root.classList.remove('light');
+      root.classList.add('dark');
+    }
+    localStorage.setItem('ck_theme', theme);
+  }, [theme]);
 
   const setTab = (next: string) => {
     const target = VALID_TABS.has(next) ? next : 'overview';
@@ -117,21 +135,30 @@ export default function App() {
           ))}
         </nav>
 
-        <div className="p-4 border-t border-slate-800/90 flex items-center justify-between">
+        <div className="p-4 border-t border-slate-800/90 flex items-center justify-between gap-2">
           <div className="min-w-0">
             <div className="text-xs font-medium text-white truncate">{username}</div>
             <div className="text-[11px] text-emerald-400">● Unsealed</div>
           </div>
-          <button
-            onClick={() => {
-              clearAuthSession();
-              setAuthed(false);
-            }}
-            title="Sign out"
-            className="p-2 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition"
-          >
-            <LogOut className="w-4 h-4" />
-          </button>
+          <div className="flex items-center gap-1">
+            <button
+              onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+              title={theme === 'dark' ? 'Switch to Light theme' : 'Switch to Dark theme'}
+              className="p-2 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition"
+            >
+              {theme === 'dark' ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4 text-indigo-400" />}
+            </button>
+            <button
+              onClick={() => {
+                clearAuthSession();
+                setAuthed(false);
+              }}
+              title="Sign out"
+              className="p-2 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition"
+            >
+              <LogOut className="w-4 h-4" />
+            </button>
+          </div>
         </div>
       </aside>
 

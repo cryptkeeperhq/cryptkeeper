@@ -899,6 +899,63 @@ func (s *Service) ListCertificates(intermediateID string) ([]models.IssuedCertif
 	return s.store.ListCertificates(intermediateID)
 }
 
+// VerifyClientCertChain dynamically validates an incoming mTLS client certificate against
+// all Active Intermediate CAs (and their external Root chains) stored in CryptKeeper PKI,
+// and rejects any certificate that has been revoked.
+func (s *Service) VerifyClientCertChain(rawCerts [][]byte, extraRoots *x509.CertPool) error {
+	if len(rawCerts) == 0 {
+		return errors.New("pki: client certificate required")
+	}
+	leaf, err := x509.ParseCertificate(rawCerts[0])
+	if err != nil {
+		return fmt.Errorf("pki: invalid client certificate: %w", err)
+	}
+
+	// Reject revoked certificates immediately
+	serialHex := leaf.SerialNumber.Text(16)
+	if rec, err := s.store.GetCertificate(serialHex); err == nil && rec.Revoked {
+		return fmt.Errorf("pki: client certificate %s (%s) has been revoked", leaf.Subject.CommonName, serialHex)
+	}
+
+	roots := x509.NewCertPool()
+	inters := x509.NewCertPool()
+	if extraRoots != nil {
+		roots = extraRoots.Clone()
+	}
+
+	cas, err := s.store.ListIntermediates("")
+	if err == nil {
+		for _, ca := range cas {
+			if ca.Status != "active" {
+				continue
+			}
+			// Trust active Sub-CA directly (and its external root chain if present)
+			if ca.ChainPEM != "" {
+				roots.AppendCertsFromPEM([]byte(ca.ChainPEM))
+				inters.AppendCertsFromPEM([]byte(ca.CertificatePEM))
+			} else if ca.CertificatePEM != "" {
+				roots.AppendCertsFromPEM([]byte(ca.CertificatePEM))
+			}
+		}
+	}
+
+	// Include any intermediate certs sent by the client
+	for _, raw := range rawCerts[1:] {
+		if ic, err := x509.ParseCertificate(raw); err == nil {
+			inters.AddCert(ic)
+		}
+	}
+
+	if _, err := leaf.Verify(x509.VerifyOptions{
+		Roots:         roots,
+		Intermediates: inters,
+		KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+	}); err != nil {
+		return fmt.Errorf("pki: client cert verification failed: %w", err)
+	}
+	return nil
+}
+
 func parseCertPEM(certPEM string) (*x509.Certificate, error) {
 	block, _ := pem.Decode([]byte(certPEM))
 	if block == nil {

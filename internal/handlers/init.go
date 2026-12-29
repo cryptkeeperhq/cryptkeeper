@@ -131,14 +131,16 @@ func Init(config *config.Config) *Handler {
 	syncMgr := sync.NewManager(db, kmsSvc, cryptOps, walLog, config.Logger)
 	syncMgr.SetLeaderCheck(coord.IsLeader)
 
-	// Initialize OASIS KMIP 1.4/2.1 Server
+	// Initialize OASIS KMIP 1.4/2.1 Server (strict mTLS backed dynamically by CryptKeeper PKI Sub-CAs)
 	var kmipServer *kmip.Server
 	if config.KMIP.Enabled {
 		kmipServer = kmip.NewServer(kmip.ServerConfig{
-			Addr:     fmt.Sprintf("%s:%d", config.KMIP.Host, config.KMIP.Port),
-			CertFile: config.KMIP.CertFile,
-			KeyFile:  config.KMIP.KeyFile,
-			CAFile:   config.KMIP.CaFile,
+			Addr:             fmt.Sprintf("%s:%d", config.KMIP.Host, config.KMIP.Port),
+			CertFile:         config.KMIP.CertFile,
+			KeyFile:          config.KMIP.KeyFile,
+			CAFile:           config.KMIP.CaFile,
+			RequireClient:    config.KMIP.RequireClientCert,
+			VerifyClientCert: pkiSvc.VerifyClientCertChain,
 		}, kmsSvc, walLog, config.Logger)
 	}
 

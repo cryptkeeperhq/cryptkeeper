@@ -22,12 +22,13 @@ type Config struct {
 	}
 
 	KMIP struct {
-		Enabled  bool
-		Host     string
-		Port     int
-		CertFile string `mapstructure:"cert_file"`
-		KeyFile  string `mapstructure:"key_file"`
-		CaFile   string `mapstructure:"ca"`
+		Enabled           bool
+		Host              string
+		Port              int
+		CertFile          string `mapstructure:"cert_file"`
+		KeyFile           string `mapstructure:"key_file"`
+		CaFile            string `mapstructure:"ca"`
+		RequireClientCert bool   `mapstructure:"require_client_cert"`
 	}
 
 	WAL struct {
