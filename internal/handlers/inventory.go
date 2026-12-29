@@ -119,6 +119,8 @@ type CMDBAsset struct {
 	IsPQC                bool              `json:"is_pqc"`
 	State                string            `json:"state"`
 	Backend              string            `json:"backend,omitempty"`
+	ExternalRef          string            `json:"external_ref,omitempty"`
+	KeyMode              string            `json:"key_mode,omitempty"`
 	Owner                string            `json:"owner,omitempty"`
 	Tags                 map[string]string `json:"tags,omitempty"`
 	RotationIntervalDays int               `json:"rotation_interval_days,omitempty"`
@@ -147,6 +149,8 @@ func (h *Handler) collectCMDBAssets(assetTypeFilter, tagFilter, pqcFilter string
 					IsPQC:                k.IsPQC,
 					State:                string(k.State),
 					Backend:              k.BackendID,
+					ExternalRef:          k.ExternalRef,
+					KeyMode:              k.KeyMode,
 					Owner:                owner,
 					Tags:                 k.Tags,
 					RotationIntervalDays: k.RotationIntervalDays,

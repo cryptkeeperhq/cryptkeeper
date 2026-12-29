@@ -42,7 +42,11 @@ type ManagedKey struct {
 	TenantID       string            `pg:",notnull" json:"tenant_id"`
 	BackendID      string            `pg:",notnull" json:"backend_id"`
 	BackendType    string            `pg:",notnull" json:"backend_type"`
-	ExternalRef    string            `json:"external_ref,omitempty"` // ARN / Key Vault URI / GCP resource name / PKCS#11 label
+	ExternalRef    string            `json:"external_ref,omitempty"`     // AWS ARN / Azure Key Vault URL / GCP resource name
+	ExternalKeyID  string            `json:"external_key_id,omitempty"`  // Cloud key ID / Azure key name
+	ExternalAlias  string            `json:"external_alias,omitempty"`   // AWS alias/cryptkeeper/<name>
+	CloudRegion    string            `json:"cloud_region,omitempty"`     // Cloud region or vault host
+	KeyMode        string            `json:"key_mode,omitempty"`         // local, cloud-native, cloud-byok
 	Name           string            `pg:",unique,notnull" json:"name"`
 	Description    string            `json:"description,omitempty"`
 	Algorithm      string            `pg:",notnull" json:"algorithm"`
@@ -68,8 +72,9 @@ type KeyVersion struct {
 	KeyID             string    `pg:",notnull" json:"key_id"`
 	Version           int       `pg:",notnull" json:"version"`
 	Algorithm         string    `pg:",notnull" json:"algorithm"`
-	EncryptedMaterial []byte    `json:"-"` // Never serialized in JSON API responses
-	PublicKey         []byte    `json:"public_key,omitempty"`
-	State             KeyState  `pg:",notnull" json:"state"`
+	EncryptedMaterial  []byte    `json:"-"` // Never serialized in JSON API responses
+	PublicKey          []byte    `json:"public_key,omitempty"`
+	ExternalVersionURI string    `json:"external_version_uri,omitempty"` // Versioned cloud URI (e.g. Azure Key Vault kid)
+	State              KeyState  `pg:",notnull" json:"state"`
 	CreatedAt         time.Time `json:"created_at"`
 }

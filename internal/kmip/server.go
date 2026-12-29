@@ -422,10 +422,21 @@ func kmsStateToKMIP(st models.KeyState) uint32 {
 	}
 }
 
-func extractAlgAndName(payload Item) (alg string, name string) {
+type kmipTemplateMeta struct {
+	Algorithm    string
+	Name         string
+	BackendID    string
+	KeyMode      string
+	KeyPolicy    string
+	InitialState models.KeyState
+	Tags         map[string]string
+}
+
+func extractTemplateMeta(payload Item) kmipTemplateMeta {
 	var algEnum uint32
 	var algName string
 	var keyLen int32
+	meta := kmipTemplateMeta{}
 
 	inspect := func(container Item) {
 		if a, ok := container.Find(TagCryptographicAlgorithm); ok {
@@ -441,7 +452,7 @@ func extractAlgAndName(payload Item) (alg string, name string) {
 		}
 		if n, ok := container.Find(TagName); ok {
 			if nv, ok := n.Find(TagNameValue); ok {
-				name = nv.StrVal
+				meta.Name = nv.StrVal
 			}
 		}
 		for _, attr := range container.FindAll(TagAttribute) {
@@ -455,9 +466,26 @@ func extractAlgAndName(payload Item) (alg string, name string) {
 					keyLen = av.IntVal
 				case "Name":
 					if nv, ok := av.Find(TagNameValue); ok {
-						name = nv.StrVal
+						meta.Name = nv.StrVal
 					} else if av.StrVal != "" {
-						name = av.StrVal
+						meta.Name = av.StrVal
+					}
+				case "x-BackendID":
+					meta.BackendID = av.StrVal
+				case "x-KeyMode":
+					meta.KeyMode = av.StrVal
+				case "x-KeyPolicy":
+					meta.KeyPolicy = av.StrVal
+				case "x-InitialState":
+					if av.StrVal == string(models.KeyStatePreActive) {
+						meta.InitialState = models.KeyStatePreActive
+					}
+				default:
+					if len(an.StrVal) > 6 && an.StrVal[:6] == "x-Tag:" {
+						if meta.Tags == nil {
+							meta.Tags = make(map[string]string)
+						}
+						meta.Tags[an.StrVal[6:]] = av.StrVal
 					}
 				}
 			}
@@ -485,7 +513,13 @@ func extractAlgAndName(payload Item) (alg string, name string) {
 			}
 		}
 	}
-	return kmipAlgToKMS(algEnum, algName, keyLen), name
+	meta.Algorithm = kmipAlgToKMS(algEnum, algName, keyLen)
+	return meta
+}
+
+func extractAlgAndName(payload Item) (alg string, name string) {
+	m := extractTemplateMeta(payload)
+	return m.Algorithm, m.Name
 }
 
 func (s *Server) dispatchOp(clientID string, op uint32, payload Item) Item {
@@ -562,43 +596,71 @@ func (s *Server) dispatchOp(clientID string, op uint32, payload Item) Item {
 		return okBatchItem(op, out...)
 
 	case OpCreate:
-		alg, name := extractAlgAndName(payload)
+		meta := extractTemplateMeta(payload)
 		key, err := s.kms.CreateKey(kms.CreateKeyRequest{
-			Name:      name,
-			Algorithm: alg,
-			Origin:    "kmip",
-			CreatedBy: "kmip:" + clientID,
+			Name:         meta.Name,
+			Algorithm:    meta.Algorithm,
+			BackendID:    meta.BackendID,
+			KeyMode:      meta.KeyMode,
+			KeyPolicy:    meta.KeyPolicy,
+			InitialState: meta.InitialState,
+			Tags:         meta.Tags,
+			Origin:       "kmip",
+			CreatedBy:    "kmip:" + clientID,
 		})
 		if err != nil {
-			s.recordOp(clientID, "Create", name, "Failed")
+			s.recordOp(clientID, "Create", meta.Name, "Failed")
 			return errBatchItem(op, ReasonGeneralFailure, err.Error())
 		}
 		s.recordOp(clientID, "Create", key.ID, "Success")
-		return okBatchItem(op,
+		out := []Item{
 			Enum(TagObjectType, ObjSymmetricKey),
 			Text(TagUniqueIdentifier, key.ID),
-		)
+		}
+		if key.ExternalRef != "" {
+			out = append(out, Struct(TagTemplateAttribute,
+				Struct(TagAttribute, Text(TagAttributeName, "x-ExternalKeyURI"), Text(TagAttributeValue, key.ExternalRef)),
+				Struct(TagAttribute, Text(TagAttributeName, "x-ExternalKeyID"), Text(TagAttributeValue, key.ExternalKeyID)),
+				Struct(TagAttribute, Text(TagAttributeName, "x-CloudProvider"), Text(TagAttributeValue, key.BackendType)),
+				Struct(TagAttribute, Text(TagAttributeName, "x-KeyMode"), Text(TagAttributeValue, key.KeyMode)),
+			))
+		}
+		return okBatchItem(op, out...)
 
 	case OpCreateKeyPair:
-		alg, name := extractAlgAndName(payload)
-		if alg == kms.AlgAES256GCM {
-			alg = kms.AlgMLDSA65 // Default keypair to PQC ML-DSA-65 if unspecified
+		meta := extractTemplateMeta(payload)
+		if meta.Algorithm == kms.AlgAES256GCM {
+			meta.Algorithm = kms.AlgMLDSA65 // Default keypair to PQC ML-DSA-65 if unspecified
 		}
 		key, err := s.kms.CreateKey(kms.CreateKeyRequest{
-			Name:      name,
-			Algorithm: alg,
-			Origin:    "kmip",
-			CreatedBy: "kmip:" + clientID,
+			Name:         meta.Name,
+			Algorithm:    meta.Algorithm,
+			BackendID:    meta.BackendID,
+			KeyMode:      meta.KeyMode,
+			KeyPolicy:    meta.KeyPolicy,
+			InitialState: meta.InitialState,
+			Tags:         meta.Tags,
+			Origin:       "kmip",
+			CreatedBy:    "kmip:" + clientID,
 		})
 		if err != nil {
-			s.recordOp(clientID, "CreateKeyPair", name, "Failed")
+			s.recordOp(clientID, "CreateKeyPair", meta.Name, "Failed")
 			return errBatchItem(op, ReasonGeneralFailure, err.Error())
 		}
 		s.recordOp(clientID, "CreateKeyPair", key.ID, "Success")
-		return okBatchItem(op,
+		out := []Item{
 			Text(TagPrivateKeyUniqueID, key.ID),
 			Text(TagPublicKeyUniqueID, key.ID),
-		)
+		}
+		if key.ExternalRef != "" {
+			out = append(out, Struct(TagPrivateKeyTemplateAttribute,
+				Struct(TagAttribute, Text(TagAttributeName, "x-ExternalKeyURI"), Text(TagAttributeValue, key.ExternalRef)),
+				Struct(TagAttribute, Text(TagAttributeName, "x-ExternalKeyID"), Text(TagAttributeValue, key.ExternalKeyID)),
+				Struct(TagAttribute, Text(TagAttributeName, "x-CloudProvider"), Text(TagAttributeValue, key.BackendType)),
+				Struct(TagAttribute, Text(TagAttributeName, "x-KeyMode"), Text(TagAttributeValue, key.KeyMode)),
+			))
+		}
+		return okBatchItem(op, out...)
 
 	case OpRegister:
 		alg, name := extractAlgAndName(payload)
@@ -763,6 +825,13 @@ func (s *Server) dispatchOp(clientID string, op uint32, payload Item) Item {
 			{"x-PostQuantum", Struct(TagAttribute, Text(TagAttributeName, "x-PostQuantum"), Bool(TagAttributeValue, key.IsPQC))},
 			{"x-AlgorithmName", Struct(TagAttribute, Text(TagAttributeName, "x-AlgorithmName"), Text(TagAttributeValue, key.Algorithm))},
 			{"x-Version", Struct(TagAttribute, Text(TagAttributeName, "x-Version"), Int(TagAttributeValue, int32(key.CurrentVersion)))},
+			{"x-BackendID", Struct(TagAttribute, Text(TagAttributeName, "x-BackendID"), Text(TagAttributeValue, key.BackendID))},
+			{"x-CloudProvider", Struct(TagAttribute, Text(TagAttributeName, "x-CloudProvider"), Text(TagAttributeValue, key.BackendType))},
+			{"x-KeyMode", Struct(TagAttribute, Text(TagAttributeName, "x-KeyMode"), Text(TagAttributeValue, key.KeyMode))},
+			{"x-ExternalKeyURI", Struct(TagAttribute, Text(TagAttributeName, "x-ExternalKeyURI"), Text(TagAttributeValue, key.ExternalRef))},
+			{"x-ExternalKeyID", Struct(TagAttribute, Text(TagAttributeName, "x-ExternalKeyID"), Text(TagAttributeValue, key.ExternalKeyID))},
+			{"x-ExternalAlias", Struct(TagAttribute, Text(TagAttributeName, "x-ExternalAlias"), Text(TagAttributeValue, key.ExternalAlias))},
+			{"x-CloudRegion", Struct(TagAttribute, Text(TagAttributeName, "x-CloudRegion"), Text(TagAttributeValue, key.CloudRegion))},
 		}
 
 		out := []Item{Text(TagUniqueIdentifier, key.ID)}
@@ -797,6 +866,13 @@ func (s *Server) dispatchOp(clientID string, op uint32, payload Item) Item {
 			Text(TagAttributeName, "x-PostQuantum"),
 			Text(TagAttributeName, "x-AlgorithmName"),
 			Text(TagAttributeName, "x-Version"),
+			Text(TagAttributeName, "x-BackendID"),
+			Text(TagAttributeName, "x-CloudProvider"),
+			Text(TagAttributeName, "x-KeyMode"),
+			Text(TagAttributeName, "x-ExternalKeyURI"),
+			Text(TagAttributeName, "x-ExternalKeyID"),
+			Text(TagAttributeName, "x-ExternalAlias"),
+			Text(TagAttributeName, "x-CloudRegion"),
 		)
 
 	case OpActivate:

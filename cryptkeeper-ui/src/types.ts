@@ -12,6 +12,10 @@ export interface ManagedKey {
   backend_id?: string;
   backend_type?: string;
   external_ref?: string;
+  external_key_id?: string;
+  external_alias?: string;
+  cloud_region?: string;
+  key_mode?: string;
   name: string;
   description?: string;
   algorithm: string;

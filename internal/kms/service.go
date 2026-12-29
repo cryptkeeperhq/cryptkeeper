@@ -303,6 +303,8 @@ type CreateKeyRequest struct {
 	Algorithm    string            `json:"algorithm"`
 	TenantID     string            `json:"tenant_id,omitempty"`
 	BackendID    string            `json:"backend_id,omitempty"`
+	KeyMode      string            `json:"key_mode,omitempty"`   // local (default), cloud-native, cloud-byok
+	KeyPolicy    string            `json:"key_policy,omitempty"` // Optional AWS KMS key policy JSON
 	Usages       []string          `json:"usages,omitempty"`
 	Origin       string            `json:"origin,omitempty"`
 	Tags         map[string]string `json:"tags,omitempty"`
@@ -379,11 +381,6 @@ func (s *Service) CreateKey(req CreateKeyRequest) (*models.ManagedKey, error) {
 	}
 	backendType := string(prov.Info().Type)
 
-	material, pubKey, err := generateKeyMaterial(req.Algorithm)
-	if err != nil {
-		return nil, err
-	}
-
 	now := time.Now().UTC()
 	keyID := uuid.New().String()
 	usages := req.Usages
@@ -399,9 +396,74 @@ func (s *Service) CreateKey(req CreateKeyRequest) (*models.ManagedKey, error) {
 		state = models.KeyStateActive
 	}
 
-	encMat, err := s.wrapMaterial(backendID, keyID, 1, material)
-	if err != nil {
-		return nil, err
+	keyMode := strings.TrimSpace(req.KeyMode)
+	// Auto-select cloud-native CMK provisioning when targeting a cloud backend that has no KEK wrapper key configured
+	if keyMode == "" {
+		if prov.Info().Capabilities.SupportsProvisioning {
+			pubCfg := prov.Info().PublicConfig
+			if pubCfg["key_id"] == "" && pubCfg["key_name"] == "" {
+				keyMode = "cloud-native"
+			} else {
+				keyMode = "local"
+			}
+		} else {
+			keyMode = "local"
+		}
+	}
+
+	var (
+		encMat        []byte
+		pubKey        []byte
+		externalRef   string
+		externalKeyID string
+		externalAlias string
+		cloudRegion   string
+	)
+
+	if keyMode == "cloud-native" || keyMode == "cloud-byok" {
+		provisioner, ok := prov.(backends.CloudKeyProvisioner)
+		if !ok {
+			return nil, fmt.Errorf("kms: backend %q (%s) does not support cloud CMK provisioning", backendID, backendType)
+		}
+		var byokMat []byte
+		if keyMode == "cloud-byok" {
+			byokMat, pubKey, err = generateKeyMaterial(AlgAES256GCM)
+			if err != nil {
+				return nil, err
+			}
+			// Keep encrypted backup protected by local barrier key for CryptKeeper custody/re-import
+			encMat, err = encryptAESGCM(s.barrierKey, byokMat, []byte(fmt.Sprintf("%s:v1", keyID)))
+			if err != nil {
+				return nil, err
+			}
+		}
+		cloudRes, err := provisioner.CreateCloudKey(context.Background(), backends.CloudKeySpec{
+			Name:         req.Name,
+			Description:  req.Description,
+			Algorithm:    info.Name,
+			Mode:         keyMode,
+			KeyPolicy:    req.KeyPolicy,
+			Tags:         req.Tags,
+			Enabled:      state == models.KeyStateActive,
+			BYOKMaterial: byokMat,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("kms: cloud CMK provisioning failed: %w", err)
+		}
+		externalRef = cloudRes.ExternalKeyURI
+		externalKeyID = cloudRes.ExternalKeyID
+		externalAlias = cloudRes.ExternalAlias
+		cloudRegion = cloudRes.CloudRegion
+	} else {
+		var material []byte
+		material, pubKey, err = generateKeyMaterial(req.Algorithm)
+		if err != nil {
+			return nil, err
+		}
+		encMat, err = s.wrapMaterial(backendID, keyID, 1, material)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	key := &models.ManagedKey{
@@ -409,6 +471,11 @@ func (s *Service) CreateKey(req CreateKeyRequest) (*models.ManagedKey, error) {
 		TenantID:       tenantID,
 		BackendID:      backendID,
 		BackendType:    backendType,
+		ExternalRef:    externalRef,
+		ExternalKeyID:  externalKeyID,
+		ExternalAlias:  externalAlias,
+		CloudRegion:    cloudRegion,
+		KeyMode:        keyMode,
 		Name:           req.Name,
 		Description:    req.Description,
 		Algorithm:      info.Name,
@@ -424,22 +491,25 @@ func (s *Service) CreateKey(req CreateKeyRequest) (*models.ManagedKey, error) {
 		UpdatedAt:      now,
 	}
 	ver := &models.KeyVersion{
-		ID:                uuid.New().String(),
-		KeyID:             keyID,
-		Version:           1,
-		Algorithm:         info.Name,
-		EncryptedMaterial: encMat,
-		PublicKey:         pubKey,
-		State:             state,
-		CreatedAt:         now,
+		ID:                 uuid.New().String(),
+		KeyID:              keyID,
+		Version:            1,
+		Algorithm:          info.Name,
+		EncryptedMaterial:  encMat,
+		PublicKey:          pubKey,
+		ExternalVersionURI: externalRef,
+		State:              state,
+		CreatedAt:          now,
 	}
 
-	// Write-Ahead Log BEFORE committing (skip disk WAL only for ephemeral memory keys if desired; we still log metadata!)
+	// Write-Ahead Log BEFORE committing
 	if err := s.appendWAL(wal.OpKeyCreate, "kms/"+key.Name, req.CreatedBy, map[string]interface{}{
 		"key_id":       key.ID,
 		"tenant_id":    key.TenantID,
 		"backend_id":   key.BackendID,
 		"backend_type": key.BackendType,
+		"key_mode":     key.KeyMode,
+		"external_ref": key.ExternalRef,
 		"algorithm":    key.Algorithm,
 		"is_pqc":       key.IsPQC,
 		"origin":       key.Origin,
@@ -556,27 +626,64 @@ func (s *Service) RotateKey(idOrName, actor string) (*models.ManagedKey, error) 
 		return nil, ErrKeyDestroyed
 	}
 
-	material, pubKey, err := generateKeyMaterial(key.Algorithm)
-	if err != nil {
-		return nil, err
-	}
-
 	nextVer := key.CurrentVersion + 1
-	encMat, err := s.wrapMaterial(key.BackendID, key.ID, nextVer, material)
-	if err != nil {
-		return nil, err
+	var (
+		encMat        []byte
+		pubKey        []byte
+		extVersionURI = key.ExternalRef
+	)
+
+	if key.KeyMode == "cloud-native" || key.KeyMode == "cloud-byok" {
+		prov, err := s.registry.Get(key.BackendID)
+		if err != nil {
+			return nil, err
+		}
+		provisioner, ok := prov.(backends.CloudKeyProvisioner)
+		if !ok {
+			return nil, fmt.Errorf("kms: backend %q does not support cloud CMK rotation", key.BackendID)
+		}
+		var byokMat []byte
+		if key.KeyMode == "cloud-byok" {
+			byokMat, pubKey, err = generateKeyMaterial(AlgAES256GCM)
+			if err != nil {
+				return nil, err
+			}
+			encMat, err = encryptAESGCM(s.barrierKey, byokMat, []byte(fmt.Sprintf("%s:v%d", key.ID, nextVer)))
+			if err != nil {
+				return nil, err
+			}
+		}
+		cloudRes, err := provisioner.RotateCloudKey(context.Background(), key.ExternalKeyID, key.Name, key.KeyMode, byokMat)
+		if err != nil {
+			return nil, fmt.Errorf("kms: cloud CMK rotate failed: %w", err)
+		}
+		if cloudRes != nil && cloudRes.ExternalKeyURI != "" {
+			key.ExternalRef = cloudRes.ExternalKeyURI
+			extVersionURI = cloudRes.ExternalKeyURI
+		}
+	} else {
+		material, pk, err := generateKeyMaterial(key.Algorithm)
+		if err != nil {
+			return nil, err
+		}
+		pubKey = pk
+		encMat, err = s.wrapMaterial(key.BackendID, key.ID, nextVer, material)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	now := time.Now().UTC()
 	ver := &models.KeyVersion{
-		ID:                uuid.New().String(),
-		KeyID:             key.ID,
-		Version:           nextVer,
-		Algorithm:         key.Algorithm,
-		EncryptedMaterial: encMat,
-		PublicKey:         pubKey,
-		State:             models.KeyStateActive,
-		CreatedAt:         now,
+		ID:                 uuid.New().String(),
+		KeyID:              key.ID,
+		Version:            nextVer,
+		Algorithm:          key.Algorithm,
+		EncryptedMaterial:  encMat,
+		PublicKey:          pubKey,
+		ExternalVersionURI: extVersionURI,
+		State:              models.KeyStateActive,
+		CreatedAt:          now,
 	}
 	key.CurrentVersion = nextVer
 	key.State = models.KeyStateActive
@@ -584,9 +691,10 @@ func (s *Service) RotateKey(idOrName, actor string) (*models.ManagedKey, error) 
 	key.UpdatedAt = now
 
 	if err := s.appendWAL(wal.OpKeyRotate, "kms/"+key.Name, actor, map[string]interface{}{
-		"key_id":     key.ID,
-		"backend_id": key.BackendID,
-		"version":    nextVer,
+		"key_id":       key.ID,
+		"backend_id":   key.BackendID,
+		"external_ref": key.ExternalRef,
+		"version":      nextVer,
 	}); err != nil {
 		return nil, err
 	}
@@ -607,6 +715,33 @@ func (s *Service) SetKeyState(idOrName string, newState models.KeyState, actor s
 		return nil, ErrKeyDestroyed
 	}
 
+	// Mirror NIST/KMIP lifecycle transitions to the external Cloud KMS before committing locally
+	if key.KeyMode == "cloud-native" || key.KeyMode == "cloud-byok" {
+		if prov, err := s.registry.Get(key.BackendID); err == nil {
+			if provisioner, ok := prov.(backends.CloudKeyProvisioner); ok {
+				switch newState {
+				case models.KeyStateActive:
+					if err := provisioner.SetCloudKeyEnabled(context.Background(), key.ExternalKeyID, key.ExternalRef, true); err != nil {
+						return nil, fmt.Errorf("kms: enable cloud CMK failed: %w", err)
+					}
+				case models.KeyStateDeactivated:
+					if err := provisioner.SetCloudKeyEnabled(context.Background(), key.ExternalKeyID, key.ExternalRef, false); err != nil {
+						return nil, fmt.Errorf("kms: disable cloud CMK failed: %w", err)
+					}
+				case models.KeyStateCompromised:
+					// Immediate kill-switch: purges BYOK material in AWS or disables CMK immediately
+					if err := provisioner.DestroyCloudKey(context.Background(), key.ExternalKeyID, key.ExternalRef, key.KeyMode, true); err != nil {
+						return nil, fmt.Errorf("kms: compromise kill-switch on cloud CMK failed: %w", err)
+					}
+				case models.KeyStateDestroyed:
+					if err := provisioner.DestroyCloudKey(context.Background(), key.ExternalKeyID, key.ExternalRef, key.KeyMode, false); err != nil {
+						return nil, fmt.Errorf("kms: destroy cloud CMK failed: %w", err)
+					}
+				}
+			}
+		}
+	}
+
 	now := time.Now().UTC()
 	key.State = newState
 	key.UpdatedAt = now
@@ -618,8 +753,9 @@ func (s *Service) SetKeyState(idOrName string, newState models.KeyState, actor s
 	}
 
 	if err := s.appendWAL(op, "kms/"+key.Name, actor, map[string]interface{}{
-		"key_id": key.ID,
-		"state":  string(newState),
+		"key_id":       key.ID,
+		"state":        string(newState),
+		"external_ref": key.ExternalRef,
 	}); err != nil {
 		return nil, err
 	}

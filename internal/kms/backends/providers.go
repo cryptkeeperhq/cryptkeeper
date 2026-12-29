@@ -175,13 +175,16 @@ func (p *SoftHSMProvider) Close() error { return nil }
 // ============================================================================
 
 type AWSKMSProvider struct {
-	info            Info
-	region          string
-	keyID           string
-	accessKeyID     string
-	secretAccessKey string
-	endpoint        string
-	httpClient      *http.Client
+	info              Info
+	region            string
+	keyID             string
+	accessKeyID       string
+	secretAccessKey   string
+	sessionToken      string
+	defaultKeyPolicy  string
+	pendingWindowDays int
+	endpoint          string
+	httpClient        *http.Client
 }
 
 func NewAWSKMSProvider(info Info, cfg map[string]string) (*AWSKMSProvider, error) {
@@ -193,19 +196,33 @@ func NewAWSKMSProvider(info Info, cfg map[string]string) (*AWSKMSProvider, error
 	if endpoint == "" {
 		endpoint = fmt.Sprintf("https://kms.%s.amazonaws.com", region)
 	}
+	pendingDays := 7
+	if v := strings.TrimSpace(cfg["pending_window_days"]); v != "" {
+		var d int
+		if _, err := fmt.Sscanf(v, "%d", &d); err == nil && d >= 7 && d <= 30 {
+			pendingDays = d
+		}
+	}
 	info.PublicConfig = map[string]string{
-		"region":   region,
-		"key_id":   cfg["key_id"],
-		"endpoint": endpoint,
+		"region":              region,
+		"key_id":              cfg["key_id"],
+		"endpoint":            endpoint,
+		"pending_window_days": fmt.Sprintf("%d", pendingDays),
+	}
+	if cfg["default_key_policy"] != "" {
+		info.PublicConfig["has_default_key_policy"] = "true"
 	}
 	return &AWSKMSProvider{
-		info:            info,
-		region:          region,
-		keyID:           cfg["key_id"],
-		accessKeyID:     cfg["access_key_id"],
-		secretAccessKey: cfg["secret_access_key"],
-		endpoint:        strings.TrimRight(endpoint, "/"),
-		httpClient:      &http.Client{Timeout: 10 * time.Second},
+		info:              info,
+		region:            region,
+		keyID:             cfg["key_id"],
+		accessKeyID:       cfg["access_key_id"],
+		secretAccessKey:   cfg["secret_access_key"],
+		sessionToken:      cfg["session_token"],
+		defaultKeyPolicy:  cfg["default_key_policy"],
+		pendingWindowDays: pendingDays,
+		endpoint:          strings.TrimRight(endpoint, "/"),
+		httpClient:        &http.Client{Timeout: 10 * time.Second},
 	}, nil
 }
 
@@ -234,11 +251,20 @@ func (p *AWSKMSProvider) doAWSRequest(ctx context.Context, target string, payloa
 	req.Header.Set("X-Amz-Target", target)
 	req.Header.Set("X-Amz-Date", amzDate)
 	req.Header.Set("Host", host)
+	if p.sessionToken != "" {
+		req.Header.Set("X-Amz-Security-Token", p.sessionToken)
+	}
 
-	// AWS Signature Version 4
+	// AWS Signature Version 4 (supports both static IAM keys and STS session tokens)
 	payloadHash := sha256Hex(bodyBytes)
-	canonicalHeaders := fmt.Sprintf("content-type:application/x-amz-json-1.1\nhost:%s\nx-amz-date:%s\nx-amz-target:%s\n", host, amzDate, target)
-	signedHeaders := "content-type;host;x-amz-date;x-amz-target"
+	canonicalHeaders := fmt.Sprintf("content-type:application/x-amz-json-1.1\nhost:%s\nx-amz-date:%s\n", host, amzDate)
+	signedHeaders := "content-type;host;x-amz-date"
+	if p.sessionToken != "" {
+		canonicalHeaders += fmt.Sprintf("x-amz-security-token:%s\n", p.sessionToken)
+		signedHeaders += ";x-amz-security-token"
+	}
+	canonicalHeaders += fmt.Sprintf("x-amz-target:%s\n", target)
+	signedHeaders += ";x-amz-target"
 	canonicalRequest := fmt.Sprintf("POST\n/\n\n%s\n%s\n%s", canonicalHeaders, signedHeaders, payloadHash)
 	credentialScope := fmt.Sprintf("%s/%s/kms/aws4_request", dateStamp, p.region)
 	stringToSign := fmt.Sprintf("AWS4-HMAC-SHA256\n%s\n%s\n%s", amzDate, credentialScope, sha256Hex([]byte(canonicalRequest)))
@@ -270,7 +296,10 @@ func (p *AWSKMSProvider) doAWSRequest(ctx context.Context, target string, payloa
 
 func (p *AWSKMSProvider) HealthCheck(ctx context.Context) error {
 	if p.keyID == "" {
-		return errors.New("aws-kms: key_id (ARN or alias) is required")
+		_, err := p.doAWSRequest(ctx, "TrentService.ListKeys", map[string]interface{}{
+			"Limit": 1,
+		})
+		return err
 	}
 	_, err := p.doAWSRequest(ctx, "TrentService.DescribeKey", map[string]interface{}{
 		"KeyId": p.keyID,

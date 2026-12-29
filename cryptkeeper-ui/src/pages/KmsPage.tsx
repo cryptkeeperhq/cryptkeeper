@@ -59,6 +59,9 @@ export const KmsPage: React.FC = () => {
   const [newName, setNewName] = useState('');
   const [newAlg, setNewAlg] = useState('ML-KEM-768');
   const [newBackend, setNewBackend] = useState('postgres');
+  const [newKeyMode, setNewKeyMode] = useState<'local' | 'cloud-native' | 'cloud-byok'>('local');
+  const [newInitialState, setNewInitialState] = useState<'Active' | 'Pre-Active'>('Active');
+  const [newKeyPolicy, setNewKeyPolicy] = useState('');
   const [newDesc, setNewDesc] = useState('');
 
   // Crypto playground state
@@ -130,10 +133,14 @@ export const KmsPage: React.FC = () => {
         name: newName,
         algorithm: newAlg,
         backend_id: newBackend,
+        key_mode: newKeyMode,
+        initial_state: newInitialState,
+        key_policy: newKeyPolicy.trim() || undefined,
         description: newDesc,
       });
       setNewName('');
       setNewDesc('');
+      setNewKeyPolicy('');
       setShowCreate(false);
       await load();
       setSelected(created);
@@ -398,8 +405,10 @@ export const KmsPage: React.FC = () => {
 
         <select value={filterState} onChange={(e) => { setFilterState(e.target.value); setPage(1); }} className="px-2.5 py-1.5 bg-slate-950 border border-slate-800 rounded-lg text-xs text-white">
           <option value="all">All States</option>
+          <option value="Pre-Active">Pre-Active</option>
           <option value="Active">Active</option>
           <option value="Deactivated">Deactivated</option>
+          <option value="Compromised">Compromised</option>
           <option value="Destroyed">Destroyed</option>
         </select>
 
@@ -460,14 +469,49 @@ export const KmsPage: React.FC = () => {
             </div>
             <div>
               <label className="block text-xs font-medium text-slate-400 mb-1.5">Storage Backend</label>
-              <select value={newBackend} onChange={(e) => setNewBackend(e.target.value)} className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-sm text-white">
+              <select
+                value={newBackend}
+                onChange={(e) => {
+                  const id = e.target.value;
+                  setNewBackend(id);
+                  const bk = backends.find((b) => b.id === id);
+                  if (bk && ['aws-kms', 'azure-kms', 'azure-hsm'].includes(bk.type)) {
+                    setNewKeyMode('cloud-native');
+                    setNewAlg(bk.type === 'aws-kms' ? 'AES-256-GCM' : 'RSA-2048');
+                  } else {
+                    setNewKeyMode('local');
+                  }
+                }}
+                className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-sm text-white"
+              >
                 {backends.map((b) => <option key={b.id} value={b.id}>{b.name} ({b.type})</option>)}
               </select>
             </div>
-            <div className="md:col-span-3">
-              <label className="block text-xs font-medium text-slate-400 mb-1.5">Description</label>
-              <input type="text" value={newDesc} onChange={(e) => setNewDesc(e.target.value)} placeholder="Optional purpose" className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-sm text-white" />
+            <div>
+              <label className="block text-xs font-medium text-slate-400 mb-1.5">Provisioning Mode</label>
+              <select value={newKeyMode} onChange={(e) => setNewKeyMode(e.target.value as 'local' | 'cloud-native' | 'cloud-byok')} className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-sm text-white">
+                <option value="local">Local (CryptKeeper / KEK-Wrapped)</option>
+                <option value="cloud-native">Cloud-Native CMK (AWS KMS / Azure KV)</option>
+                <option value="cloud-byok">Cloud BYOK (CryptKeeper Material + Kill-Switch)</option>
+              </select>
             </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-400 mb-1.5">Initial Lifecycle State</label>
+              <select value={newInitialState} onChange={(e) => setNewInitialState(e.target.value as 'Active' | 'Pre-Active')} className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-sm text-white">
+                <option value="Active">Active (Ready immediately)</option>
+                <option value="Pre-Active">Pre-Active (Created disabled)</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-400 mb-1.5">Description</label>
+              <input type="text" value={newDesc} onChange={(e) => setNewDesc(e.target.value)} placeholder="e.g. S3 prod-analytics bucket CMK" className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-sm text-white" />
+            </div>
+            {newKeyMode !== 'local' && (
+              <div className="md:col-span-3">
+                <label className="block text-xs font-medium text-slate-400 mb-1.5">Optional Cloud Key Policy JSON (AWS KMS)</label>
+                <textarea rows={2} value={newKeyPolicy} onChange={(e) => setNewKeyPolicy(e.target.value)} placeholder='Optional override for backend default_key_policy (e.g. S3 bucket policy grant)' className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-xs font-mono text-white" />
+              </div>
+            )}
             <div className="md:col-span-3 flex justify-end gap-2">
               <button type="button" onClick={() => setShowCreate(false)} className="px-4 py-2 rounded-lg bg-slate-800 text-slate-300 text-sm hover:bg-slate-700">Cancel</button>
               <button type="submit" className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-medium">Generate Key</button>
@@ -517,6 +561,11 @@ export const KmsPage: React.FC = () => {
                           {k.is_pqc && (
                             <span className="px-1.5 py-0.5 rounded bg-purple-500/15 text-purple-300 border border-purple-500/30 text-[10px] font-semibold flex items-center gap-1">
                               <Cpu className="w-2.5 h-2.5" /> PQC
+                            </span>
+                          )}
+                          {k.external_ref && (
+                            <span className="px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 text-[10px] font-semibold">
+                              {k.key_mode === 'cloud-byok' ? 'BYOK CMK' : 'CLOUD CMK'}
                             </span>
                           )}
                         </div>
@@ -584,6 +633,28 @@ export const KmsPage: React.FC = () => {
                 {notice}
               </div>
             )}
+            {selected.external_ref && (
+              <div className="p-3.5 rounded-xl bg-cyan-500/10 border border-cyan-500/30 space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold uppercase tracking-wider text-cyan-300">
+                    Cloud CMK Reference ({selected.backend_type} · {selected.key_mode || 'cloud-native'})
+                  </span>
+                  <button
+                    onClick={() => copyText(selected.external_ref!, 'Cloud Key ARN / URL')}
+                    className="px-2 py-0.5 rounded bg-cyan-500/20 hover:bg-cyan-500/30 text-[11px] text-cyan-200 flex items-center gap-1"
+                  >
+                    <Copy className="w-3 h-3" /> Copy ARN / URL
+                  </button>
+                </div>
+                <code className="block font-mono text-xs text-white break-all">{selected.external_ref}</code>
+                {(selected.external_alias || selected.cloud_region) && (
+                  <div className="text-[11px] text-slate-400 flex flex-wrap gap-3">
+                    {selected.external_alias && <span>Alias: <strong className="text-slate-200">{selected.external_alias}</strong></span>}
+                    {selected.cloud_region && <span>Region / Vault: <strong className="text-slate-200">{selected.cloud_region}</strong></span>}
+                  </div>
+                )}
+              </div>
+            )}
             {/* Lifecycle Actions */}
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap gap-2">
@@ -597,7 +668,7 @@ export const KmsPage: React.FC = () => {
                     <PauseCircle className="w-3.5 h-3.5" /> Deactivate
                   </button>
                 )}
-                {selected.state === 'Deactivated' && (
+                {(selected.state === 'Deactivated' || selected.state === 'Pre-Active') && (
                   <button onClick={() => handleState(selected, 'Active')} className="px-3 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 text-xs flex items-center gap-1.5">
                     <PlayCircle className="w-3.5 h-3.5" /> Activate
                   </button>
