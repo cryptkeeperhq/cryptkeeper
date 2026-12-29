@@ -65,7 +65,7 @@ export const KmipPage: React.FC = () => {
           <div className="mt-2 text-sm font-semibold text-white">
             {status?.protocol || 'OASIS KMIP 1.4 / 2.1'}
           </div>
-          <div className="mt-1 text-xs text-slate-400">Supports Classical + PQC Extensions</div>
+          <div className="mt-1 text-xs text-slate-400">Classical KMIP + CryptKeeper PQC Vendor Extensions</div>
         </div>
 
         <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-5">

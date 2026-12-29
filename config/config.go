@@ -1,13 +1,17 @@
 package config
 
 import (
+	"fmt"
 	"log/slog"
 	"os"
+	"strings"
 
 	"github.com/spf13/viper"
 )
 
 type Config struct {
+	Env string `mapstructure:"env"` // "development" (default) or "production"
+
 	Server struct {
 		Host   string
 		Port   int
@@ -110,6 +114,15 @@ func LoadConfig() (*Config, error) {
 	}
 
 	// Environment variable overrides
+	if env := strings.TrimSpace(viper.GetString("CRYPTKEEPER_ENV")); env != "" {
+		cfg.Env = env
+	}
+	if cfg.Env == "" {
+		cfg.Env = "development"
+	}
+	if jwtKey := viper.GetString("JWT_KEY"); jwtKey != "" {
+		cfg.Server.JWTKey = jwtKey
+	}
 	if host := viper.GetString("DB_HOST"); host != "" {
 		cfg.Database.Host = host
 	}
@@ -141,5 +154,41 @@ func LoadConfig() (*Config, error) {
 	}
 	cfg.Logger = slog.New(slog.NewJSONHandler(os.Stdout, opts))
 
+	if err := ValidateProductionSecrets(&cfg); err != nil {
+		return nil, err
+	}
+
 	return &cfg, nil
+}
+
+// ValidateProductionSecrets refuses to boot in production mode if default or weak secrets are configured.
+func ValidateProductionSecrets(cfg *Config) error {
+	isProd := strings.EqualFold(cfg.Env, "production") || strings.EqualFold(cfg.Env, "prod")
+
+	insecureJWTs := map[string]bool{
+		"":                                             true,
+		"cryptkeeper_jwt_key":                          true,
+		"cryptkeeper-k8s-dev-jwt-secret-change-in-prod": true,
+	}
+	insecureDBPasswords := map[string]bool{
+		"":                 true,
+		"mysecretpassword": true,
+		"postgres":         true,
+		"password":         true,
+	}
+
+	jwtWeak := insecureJWTs[cfg.Server.JWTKey] || len(cfg.Server.JWTKey) < 32
+	dbWeak := insecureDBPasswords[cfg.Database.Password]
+
+	if isProd {
+		if jwtWeak {
+			return fmt.Errorf("config: refusing to boot in production mode with default or weak jwt_key (must be >= 32 random chars via JWT_KEY)")
+		}
+		if dbWeak {
+			return fmt.Errorf("config: refusing to boot in production mode with default or empty database password (set DB_PASSWORD)")
+		}
+	} else if cfg.Logger != nil && (jwtWeak || dbWeak) {
+		cfg.Logger.Warn("Using local development default secrets; set CRYPTKEEPER_ENV=production with strong JWT_KEY and DB_PASSWORD for production")
+	}
+	return nil
 }

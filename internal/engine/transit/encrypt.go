@@ -7,7 +7,6 @@ import (
 	"github.com/tink-crypto/tink-go/v2/mac"
 	"github.com/tink-crypto/tink-go/v2/tink"
 
-	"github.com/cryptkeeperhq/cryptkeeper/internal/fpe"
 	"github.com/tink-crypto/tink-go/v2/aead"
 	"github.com/tink-crypto/tink-go/v2/daead"
 )
@@ -33,8 +32,6 @@ func (h *Handler) getPrimitive() (interface{}, error) {
 	// }
 	handle := h.Handle
 	switch h.KeyType {
-	case "fpe":
-		return fpe.New(handle)
 	case "aes256S-iv":
 		return daead.New(handle)
 	case "aes128-gcm96", "aes256-gcm96", "chacha20-poly1305":
@@ -48,8 +45,8 @@ func (h *Handler) getPrimitive() (interface{}, error) {
 }
 
 func (h *Handler) Encrypt(plainText []byte, associatedData []byte) ([]byte, error) {
-	if h.KeyType != "aes256S-iv" && h.KeyType != "aes128-gcm96" && h.KeyType != "aes256-gcm96" && h.KeyType != "chacha20-poly1305" && h.KeyType != "fpe" {
-		return nil, errors.New("unsupported key type for encryption")
+	if h.KeyType != "aes256S-iv" && h.KeyType != "aes128-gcm96" && h.KeyType != "aes256-gcm96" && h.KeyType != "chacha20-poly1305" {
+		return nil, errors.New("unsupported key type for encryption (use /api/transform for NIST FF1 FPE)")
 	}
 
 	a, err := h.getPrimitive()
@@ -58,13 +55,6 @@ func (h *Handler) Encrypt(plainText []byte, associatedData []byte) ([]byte, erro
 	}
 
 	switch h.KeyType {
-	case "fpe":
-		cipherText, err := a.(fpe.FPEPrimitive).EncryptFPE(string(plainText))
-		if err != nil {
-			return nil, fmt.Errorf("error encrypting plaintext: %v", err)
-		}
-
-		return []byte(cipherText), nil
 	case "aes256S-iv":
 		return a.(tink.DeterministicAEAD).EncryptDeterministically(plainText, associatedData)
 	default:
@@ -78,8 +68,8 @@ func (h *Handler) Encrypt(plainText []byte, associatedData []byte) ([]byte, erro
 }
 
 func (h *Handler) Decrypt(cipherText []byte, associatedData []byte) ([]byte, error) {
-	if h.KeyType != "aes256S-iv" && h.KeyType != "aes128-gcm96" && h.KeyType != "aes256-gcm96" && h.KeyType != "chacha20-poly1305" && h.KeyType != "fpe" {
-		return nil, errors.New("unsupported key type for decryption")
+	if h.KeyType != "aes256S-iv" && h.KeyType != "aes128-gcm96" && h.KeyType != "aes256-gcm96" && h.KeyType != "chacha20-poly1305" {
+		return nil, errors.New("unsupported key type for decryption (use /api/transform for NIST FF1 FPE)")
 	}
 
 	a, err := h.getPrimitive()
@@ -88,13 +78,6 @@ func (h *Handler) Decrypt(cipherText []byte, associatedData []byte) ([]byte, err
 	}
 
 	switch h.KeyType {
-	case "fpe":
-		plainText, err := a.(fpe.FPEPrimitive).DecryptFPE(string(cipherText))
-		if err != nil {
-			return nil, fmt.Errorf("error encrypting plaintext: %v", err)
-		}
-
-		return []byte(plainText), nil
 	case "aes256S-iv":
 		return a.(tink.DeterministicAEAD).DecryptDeterministically(cipherText, associatedData)
 	default:

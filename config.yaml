@@ -1,3 +1,8 @@
+# LOCAL DEVELOPMENT DEFAULTS ONLY — never ship these values in production!
+# In production, set CRYPTKEEPER_ENV=production along with strong JWT_KEY (>=32 chars) and DB_PASSWORD;
+# CryptKeeper will refuse to boot in production mode if default secrets are detected.
+env: "development"
+
 server:
   host: "localhost"
   port: 8000

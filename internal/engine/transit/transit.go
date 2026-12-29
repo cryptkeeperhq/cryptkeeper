@@ -15,8 +15,6 @@ import (
 	"github.com/tink-crypto/tink-go/v2/signature"
 
 	"google.golang.org/protobuf/proto"
-
-	"github.com/cryptkeeperhq/cryptkeeper/internal/fpe"
 )
 
 type Handler struct {
@@ -49,12 +47,6 @@ func NewHandler(handle *keyset.Handle, keyType string, version int) (*Handler, e
 func (h *Handler) GenerateKeyTemplate() (*tinkpb.KeyTemplate, error) {
 	var keyTemplate *tinkpb.KeyTemplate
 	switch h.KeyType {
-	case "fpe":
-		err := fpe.RegisterFPEKeyManager()
-		if err != nil {
-			panic(err)
-		}
-		keyTemplate = fpe.FPEKeyTemplate()
 	case "aes128-gcm96":
 		keyTemplate = aead.AES128GCMKeyTemplate()
 	case "aes256-gcm96":

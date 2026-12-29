@@ -13,6 +13,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/sha512"
 	"crypto/x509"
 	"encoding/json"
 	"errors"
@@ -22,7 +23,21 @@ import (
 	"github.com/cloudflare/circl/sign/mldsa/mldsa65"
 	"github.com/cloudflare/circl/sign/mldsa/mldsa87"
 	"golang.org/x/crypto/chacha20poly1305"
+	"golang.org/x/crypto/sha3"
 )
+
+// IETF X-Wing domain separator label: \.//^\ (draft-connolly-cfrg-xwing-kem)
+var xWingLabel = []byte{0x5c, 0x2e, 0x2f, 0x2f, 0x5e, 0x5c}
+
+func xWingCombiner(ssM, ssX, ctX, pkX []byte) []byte {
+	h := sha3.New256()
+	h.Write(ssM)
+	h.Write(ssX)
+	h.Write(ctX)
+	h.Write(pkX)
+	h.Write(xWingLabel)
+	return h.Sum(nil)
+}
 
 // Supported algorithms across Classical & Post-Quantum (NIST FIPS 203 / 204).
 const (
@@ -63,7 +78,7 @@ func SupportedAlgorithms() []AlgorithmInfo {
 		{Name: AlgRSA4096, KeyType: "asymmetric", IsPQC: false, Standard: "PKCS#1 v2.2", DefaultUsages: []string{"encrypt", "decrypt", "sign", "verify"}},
 		{Name: AlgMLKEM768, KeyType: "kem", IsPQC: true, Standard: "NIST FIPS 203 (Level 3)", DefaultUsages: []string{"encapsulate", "decapsulate", "encrypt", "decrypt"}},
 		{Name: AlgMLKEM1024, KeyType: "kem", IsPQC: true, Standard: "NIST FIPS 203 (Level 5)", DefaultUsages: []string{"encapsulate", "decapsulate", "encrypt", "decrypt"}},
-		{Name: AlgX25519MLKEM768, KeyType: "kem", IsPQC: true, Standard: "Hybrid X25519 + FIPS 203", DefaultUsages: []string{"encapsulate", "decapsulate", "encrypt", "decrypt"}},
+		{Name: AlgX25519MLKEM768, KeyType: "kem", IsPQC: true, Standard: "IETF X-Wing (X25519 + FIPS 203)", DefaultUsages: []string{"encapsulate", "decapsulate", "encrypt", "decrypt"}},
 		{Name: AlgMLDSA65, KeyType: "asymmetric", IsPQC: true, Standard: "NIST FIPS 204 (Level 3)", DefaultUsages: []string{"sign", "verify"}},
 		{Name: AlgMLDSA87, KeyType: "asymmetric", IsPQC: true, Standard: "NIST FIPS 204 (Level 5)", DefaultUsages: []string{"sign", "verify"}},
 	}
@@ -292,7 +307,8 @@ func encryptWithMaterial(alg string, material, pubKey, plaintext, aad []byte) ([
 		if !ok {
 			return nil, errors.New("kms: invalid RSA public key")
 		}
-		return rsa.EncryptOAEP(sha256.New(), rand.Reader, rsaPub, plaintext, aad)
+		// Standard PKCS#1 v2.2 RSA-OAEP-SHA256 with empty (nil) OAEP label for interoperability
+		return rsa.EncryptOAEP(sha256.New(), rand.Reader, rsaPub, plaintext, nil)
 
 	case AlgMLKEM768, AlgMLKEM1024, AlgX25519MLKEM768:
 		// KEM-DEM hybrid encryption: encapsulate a fresh shared secret, then AES-256-GCM encrypt plaintext
@@ -340,7 +356,8 @@ func decryptWithMaterial(alg string, material, ciphertext, aad []byte) ([]byte, 
 		if !ok {
 			return nil, errors.New("kms: invalid RSA private key")
 		}
-		return rsa.DecryptOAEP(sha256.New(), rand.Reader, rsaPriv, ciphertext, aad)
+		// Standard PKCS#1 v2.2 RSA-OAEP-SHA256 with empty (nil) OAEP label for interoperability
+		return rsa.DecryptOAEP(sha256.New(), rand.Reader, rsaPriv, ciphertext, nil)
 
 	case AlgMLKEM768, AlgMLKEM1024, AlgX25519MLKEM768:
 		var env struct {
@@ -403,15 +420,13 @@ func encapsulateWithPubKey(alg string, pubKey []byte) (ciphertext []byte, shared
 		}
 		pqSS, pqCT := ek.Encapsulate()
 
-		// Combine classical + PQC shared secrets via SHA-256 combiner
-		h := sha256.New()
-		h.Write([]byte("X25519-ML-KEM-768-v1"))
-		h.Write(xSS)
-		h.Write(pqSS)
-		combinedSS := h.Sum(nil)
+		// Combine ML-KEM-768 + X25519 using the standardized IETF X-Wing combiner
+		// binding ssM || ssX || ctX || pkX || XWingLabel into SHA3-256
+		ctX := ephX.PublicKey().Bytes()
+		combinedSS := xWingCombiner(pqSS, xSS, ctX, hpub.X25519)
 
 		ctBytes, err := json.Marshal(hybridKEMKey{
-			X25519: ephX.PublicKey().Bytes(),
+			X25519: ctX,
 			MLKEM:  pqCT,
 		})
 		if err != nil {
@@ -468,11 +483,7 @@ func decapsulateWithMaterial(alg string, material, ciphertext []byte) ([]byte, e
 		if err != nil {
 			return nil, err
 		}
-		h := sha256.New()
-		h.Write([]byte("X25519-ML-KEM-768-v1"))
-		h.Write(xSS)
-		h.Write(pqSS)
-		return h.Sum(nil), nil
+		return xWingCombiner(pqSS, xSS, hct.X25519, xPriv.PublicKey().Bytes()), nil
 
 	default:
 		return nil, fmt.Errorf("kms: algorithm %s does not support KEM decapsulation", alg)
@@ -489,7 +500,7 @@ func signWithMaterial(alg string, material, message []byte) ([]byte, error) {
 	case AlgEd25519:
 		return ed25519.Sign(ed25519.PrivateKey(material), message), nil
 
-	case AlgECDSAP256, AlgECDSAP384:
+	case AlgECDSAP256:
 		parsed, err := x509.ParsePKCS8PrivateKey(material)
 		if err != nil {
 			return nil, err
@@ -499,6 +510,18 @@ func signWithMaterial(alg string, material, message []byte) ([]byte, error) {
 			return nil, errors.New("kms: invalid ECDSA private key")
 		}
 		digest := sha256.Sum256(message)
+		return ecdsa.SignASN1(rand.Reader, ecPriv, digest[:])
+
+	case AlgECDSAP384:
+		parsed, err := x509.ParsePKCS8PrivateKey(material)
+		if err != nil {
+			return nil, err
+		}
+		ecPriv, ok := parsed.(*ecdsa.PrivateKey)
+		if !ok {
+			return nil, errors.New("kms: invalid ECDSA private key")
+		}
+		digest := sha512.Sum384(message)
 		return ecdsa.SignASN1(rand.Reader, ecPriv, digest[:])
 
 	case AlgRSA2048, AlgRSA4096:
@@ -550,7 +573,7 @@ func verifyWithMaterial(alg string, material, pubKey, message, signature []byte)
 	case AlgEd25519:
 		return ed25519.Verify(ed25519.PublicKey(pubKey), message, signature), nil
 
-	case AlgECDSAP256, AlgECDSAP384:
+	case AlgECDSAP256:
 		parsed, err := x509.ParsePKIXPublicKey(pubKey)
 		if err != nil {
 			return false, err
@@ -560,6 +583,18 @@ func verifyWithMaterial(alg string, material, pubKey, message, signature []byte)
 			return false, errors.New("kms: invalid ECDSA public key")
 		}
 		digest := sha256.Sum256(message)
+		return ecdsa.VerifyASN1(ecPub, digest[:], signature), nil
+
+	case AlgECDSAP384:
+		parsed, err := x509.ParsePKIXPublicKey(pubKey)
+		if err != nil {
+			return false, err
+		}
+		ecPub, ok := parsed.(*ecdsa.PublicKey)
+		if !ok {
+			return false, errors.New("kms: invalid ECDSA public key")
+		}
+		digest := sha512.Sum384(message)
 		return ecdsa.VerifyASN1(ecPub, digest[:], signature), nil
 
 	case AlgRSA2048, AlgRSA4096:

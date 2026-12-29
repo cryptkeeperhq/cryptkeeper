@@ -21,8 +21,9 @@ Select where key material lives or which HSM / Cloud KMS wraps your Key Encrypti
 - HSM & Cloud KMS backends wrap KEKs so hardware/cloud roots of trust protect even **Post-Quantum** keys.
 
 ### 3. OASIS KMIP 1.4 / 2.1 Server (`internal/kmip`)
-- Native **TTLV binary protocol over TLS/mTLS** on port `5696`.
-- Backed directly by the unified KMaaS key ring: `DiscoverVersions`, `Query`, `Create`, `CreateKeyPair`, `Register`, `Rekey`, `Locate`, `Get`, `GetAttributes`, `Activate`, `Revoke`, `Destroy`, `Encrypt`, `Decrypt`, `Sign`, `SignatureVerify`, `MAC` — including PQC extensions.
+- Native **TTLV binary protocol over TLS/mTLS** on port `5696` (strict mTLS verified dynamically against active PKI Sub-CAs + revocation lists).
+- Broad operation coverage backed directly by the unified KMaaS key ring: `DiscoverVersions`, `Query`, `Create`, `CreateKeyPair`, `Register`, `Rekey`, `Locate`, `Get`, `GetAttributes`, `Activate`, `Revoke`, `Destroy`, `Encrypt`, `Decrypt`, `Sign`, `SignatureVerify`, and `MAC`.
+- **Conformance & PQC Extension Note:** Full OASIS KMIP 2.1 profile conformance and third-party interop testing (e.g., PyKMIP) are in progress. Because OASIS KMIP 2.1 predates NIST FIPS 203/204, Post-Quantum (`ML-KEM`, `ML-DSA`) operations over KMIP are implemented as **CryptKeeper vendor extensions**, not standard OASIS KMIP 2.1 registrations.
 
 ### 4. Offline-Root PKI & Subordinate CAs (`internal/pki`)
 - Keep your **Root CA offline externally**; CryptKeeper stores signed **Intermediate CAs** via:
