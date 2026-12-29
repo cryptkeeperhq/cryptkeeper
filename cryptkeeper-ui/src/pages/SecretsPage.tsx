@@ -1,7 +1,8 @@
-import React, { useEffect, useState } from 'react';
-import { FolderKey, Plus, Eye, EyeOff, AlertCircle, CheckCircle2, RefreshCw, Trash2, Radio } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { FolderKey, Plus, Eye, EyeOff, AlertCircle, CheckCircle2, RefreshCw, Trash2, Radio, Search, Copy } from 'lucide-react';
 import { api } from '../api';
 import { SecretItem, SecretPath } from '../types';
+import { TablePagination } from '../components/TablePagination';
 
 interface SyncRule {
   id: string;
@@ -23,6 +24,10 @@ export const SecretsPage: React.FC = () => {
   const [nsTab, setNsTab] = useState<'secrets' | 'sync'>('secrets');
   const [secrets, setSecrets] = useState<SecretItem[]>([]);
   const [revealed, setRevealed] = useState<Record<string, boolean>>({});
+  const [nsSearch, setNsSearch] = useState('');
+  const [secretSearch, setSecretSearch] = useState('');
+  const [secretPage, setSecretPage] = useState(1);
+  const [secretPageSize, setSecretPageSize] = useState(25);
 
   // Create path
   const [showPathForm, setShowPathForm] = useState(false);
@@ -174,6 +179,21 @@ export const SecretsPage: React.FC = () => {
     ? syncRules.filter((r) => r.namespace_path === selectedPath.path)
     : [];
 
+  const filteredPaths = useMemo(() => {
+    const q = nsSearch.trim().toLowerCase();
+    return q ? paths.filter((p) => p.path.toLowerCase().includes(q)) : paths;
+  }, [paths, nsSearch]);
+
+  const filteredSecrets = useMemo(() => {
+    const q = secretSearch.trim().toLowerCase();
+    return q ? secrets.filter((s) => s.key.toLowerCase().includes(q)) : secrets;
+  }, [secrets, secretSearch]);
+
+  const pagedSecrets = useMemo(() => {
+    const start = (secretPage - 1) * secretPageSize;
+    return filteredSecrets.slice(start, start + secretPageSize);
+  }, [filteredSecrets, secretPage, secretPageSize]);
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
@@ -228,46 +248,59 @@ export const SecretsPage: React.FC = () => {
       )}
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        <div className="lg:col-span-4 bg-slate-900/70 border border-slate-800 rounded-xl p-4 space-y-2">
-          <div className="text-xs font-semibold uppercase tracking-wider text-slate-400 px-1 mb-2">
+        <div className="lg:col-span-3 bg-slate-900/70 border border-slate-800 rounded-2xl p-4 space-y-3">
+          <div className="text-xs font-semibold uppercase tracking-wider text-slate-400 px-1">
             Namespaces ({paths.length})
           </div>
-          {paths.length === 0 ? (
-            <p className="text-sm text-slate-500 py-8 text-center">No namespaces yet.</p>
+          <div className="relative">
+            <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={nsSearch}
+              onChange={(e) => setNsSearch(e.target.value)}
+              placeholder="Filter namespaces..."
+              className="w-full pl-8 pr-2.5 py-1.5 bg-slate-950 border border-slate-800 rounded-lg text-xs text-white"
+            />
+          </div>
+          {filteredPaths.length === 0 ? (
+            <p className="text-sm text-slate-500 py-8 text-center">No matching namespaces.</p>
           ) : (
-            paths.map((p) => {
-              const ruleCount = syncRules.filter((r) => r.namespace_path === p.path).length;
-              return (
-                <div
-                  key={p.id}
-                  onClick={() => {
-                    setSelectedPath(p);
-                    setShowSyncForm(false);
-                    setShowSecretForm(false);
-                  }}
-                  className={`cursor-pointer p-3 rounded-xl border flex items-center justify-between transition ${
-                    selectedPath?.id === p.id
-                      ? 'bg-indigo-500/10 border-indigo-500/40 text-white'
-                      : 'bg-slate-950/60 border-slate-800/80 text-slate-300 hover:border-slate-700'
-                  }`}
-                >
-                  <div className="flex items-center gap-2 min-w-0">
-                    <FolderKey className="w-4 h-4 text-indigo-400 shrink-0" />
-                    <span className="font-mono text-sm truncate">{p.path}</span>
-                  </div>
-                  {ruleCount > 0 && (
-                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 flex items-center gap-1 shrink-0">
-                      <Radio className="w-2.5 h-2.5" /> {ruleCount}
-                    </span>
-                  )}
-                </div>
-              );
-            })
+            <div className="space-y-1 max-h-[calc(100vh-320px)] overflow-y-auto pr-1">
+              {filteredPaths.map((p) => {
+                const ruleCount = syncRules.filter((r) => r.namespace_path === p.path).length;
+                return (
+                  <button
+                    key={p.id}
+                    onClick={() => {
+                      setSelectedPath(p);
+                      setShowSyncForm(false);
+                      setShowSecretForm(false);
+                      setSecretPage(1);
+                    }}
+                    className={`w-full px-3 py-2 rounded-lg flex items-center justify-between text-left transition ${
+                      selectedPath?.id === p.id
+                        ? 'bg-indigo-600/15 text-indigo-300 font-medium'
+                        : 'text-slate-300 hover:bg-slate-800/50'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <FolderKey className="w-4 h-4 text-indigo-400 shrink-0" />
+                      <span className="text-xs truncate">{p.path}</span>
+                    </div>
+                    {ruleCount > 0 && (
+                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 flex items-center gap-1 shrink-0">
+                        <Radio className="w-2.5 h-2.5" /> {ruleCount}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
           )}
         </div>
 
-        <div className="lg:col-span-8 bg-slate-900/70 border border-slate-800 rounded-xl p-5 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-800">
+        <div className="lg:col-span-9 bg-slate-900/70 border border-slate-800 rounded-2xl overflow-hidden flex flex-col">
+          <div className="p-5 flex flex-wrap items-center justify-between gap-3 border-b border-slate-800">
             <div>
               <h3 className="text-sm font-semibold text-white font-mono">
                 {selectedPath ? selectedPath.path : 'Select a namespace'}
@@ -319,11 +352,24 @@ export const SecretsPage: React.FC = () => {
           </div>
 
           {nsTab === 'secrets' && (
-            <>
+            <div className="flex-1 flex flex-col">
+              <div className="px-5 py-3 border-b border-slate-800/70 flex items-center justify-between gap-3">
+                <div className="relative flex-1 max-w-xs">
+                  <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={secretSearch}
+                    onChange={(e) => { setSecretSearch(e.target.value); setSecretPage(1); }}
+                    placeholder="Filter secrets by key..."
+                    className="w-full pl-8 pr-3 py-1.5 bg-slate-950 border border-slate-800 rounded-lg text-xs text-white"
+                  />
+                </div>
+              </div>
+
               {showSecretForm && selectedPath && (
                 <form
                   onSubmit={handleCreateSecret}
-                  className="p-4 rounded-xl bg-slate-950 border border-slate-800 grid grid-cols-1 md:grid-cols-2 gap-3"
+                  className="m-4 p-4 rounded-xl bg-slate-950 border border-slate-800 grid grid-cols-1 md:grid-cols-2 gap-3"
                 >
                   <input
                     type="text"
@@ -331,7 +377,7 @@ export const SecretsPage: React.FC = () => {
                     placeholder="Key (e.g. DB_PASSWORD)"
                     value={secretKey}
                     onChange={(e) => setSecretKey(e.target.value)}
-                    className="px-3 py-2 bg-slate-900 border border-slate-800 rounded-lg text-sm font-mono text-white"
+                    className="px-3 py-2 bg-slate-900 border border-slate-800 rounded-lg text-sm text-white"
                   />
                   <input
                     type="password"
@@ -339,7 +385,7 @@ export const SecretsPage: React.FC = () => {
                     placeholder="Secret Value"
                     value={secretValue}
                     onChange={(e) => setSecretValue(e.target.value)}
-                    className="px-3 py-2 bg-slate-900 border border-slate-800 rounded-lg text-sm font-mono text-white"
+                    className="px-3 py-2 bg-slate-900 border border-slate-800 rounded-lg text-sm text-white"
                   />
                   <div className="md:col-span-2 flex justify-end gap-2">
                     <button
@@ -352,43 +398,73 @@ export const SecretsPage: React.FC = () => {
                 </form>
               )}
 
-              {secrets.length === 0 ? (
-                <p className="text-sm text-slate-500 py-10 text-center">
+              {filteredSecrets.length === 0 ? (
+                <p className="text-sm text-slate-500 py-12 text-center">
                   No secrets in this namespace yet.
                 </p>
               ) : (
-                <div className="space-y-2">
-                  {secrets.map((s) => (
-                    <div
-                      key={s.id}
-                      className="p-3 rounded-xl bg-slate-950 border border-slate-800 flex items-center justify-between text-xs"
-                    >
-                      <div>
-                        <div className="font-mono font-medium text-white">{s.key}</div>
-                        <div className="font-mono text-slate-400 mt-1">
-                          {revealed[s.id] ? s.value || '(encrypted)' : '••••••••••••'}
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-3">
-                        <span className="text-slate-500">v{s.version}</span>
-                        <button
-                          onClick={() =>
-                            setRevealed((r) => ({ ...r, [s.id]: !r[s.id] }))
-                          }
-                          className="text-slate-400 hover:text-white"
-                        >
-                          {revealed[s.id] ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                        </button>
-                      </div>
-                    </div>
-                  ))}
+                <div className="overflow-x-auto flex-1">
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="border-b border-slate-800/80 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                        <th className="py-3 px-5">Secret Key</th>
+                        <th className="py-3 px-4">Value</th>
+                        <th className="py-3 px-4">Version</th>
+                        <th className="py-3 px-5 text-right">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800/70 text-xs">
+                      {pagedSecrets.map((s) => (
+                        <tr key={s.id} className="hover:bg-slate-800/40 transition">
+                          <td className="py-3 px-5 font-medium text-sm text-white">{s.key}</td>
+                          <td className="py-3 px-4 text-slate-400">
+                            {revealed[s.id] ? (
+                              <code className="text-emerald-400 text-xs">{s.value || '(encrypted)'}</code>
+                            ) : (
+                              '••••••••••••'
+                            )}
+                          </td>
+                          <td className="py-3 px-4 text-slate-400">v{s.version}</td>
+                          <td className="py-3 px-5 text-right">
+                            <div className="inline-flex items-center gap-2">
+                              <button
+                                onClick={() => setRevealed((r) => ({ ...r, [s.id]: !r[s.id] }))}
+                                title={revealed[s.id] ? 'Hide value' : 'Reveal value'}
+                                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800"
+                              >
+                                {revealed[s.id] ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                              </button>
+                              <button
+                                onClick={() => {
+                                  navigator.clipboard.writeText(s.value || '');
+                                  setNotice(`Copied "${s.key}" value`);
+                                }}
+                                title="Copy value"
+                                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800"
+                              >
+                                <Copy className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
                 </div>
               )}
-            </>
+
+              <TablePagination
+                total={filteredSecrets.length}
+                page={secretPage}
+                pageSize={secretPageSize}
+                onPageChange={setSecretPage}
+                onPageSizeChange={setSecretPageSize}
+              />
+            </div>
           )}
 
           {nsTab === 'sync' && selectedPath && (
-            <div className="space-y-4">
+            <div className="p-5 space-y-4">
               {showSyncForm && (
                 <form onSubmit={handleCreateSyncRule} className="p-4 rounded-xl bg-slate-950 border border-indigo-500/30 space-y-3">
                   <div className="grid grid-cols-1 md:grid-cols-3 gap-3">

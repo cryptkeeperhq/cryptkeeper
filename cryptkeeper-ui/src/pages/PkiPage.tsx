@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Award,
   Plus,
@@ -10,9 +10,12 @@ import {
   ShieldAlert,
   Sparkles,
   FileCheck2,
+  Search,
 } from 'lucide-react';
 import { api } from '../api';
 import { IntermediateCA, IssuedBundle, IssuedCertificate, PKIProfile } from '../types';
+import { TablePagination } from '../components/TablePagination';
+import { SlideOverDrawer } from '../components/SlideOverDrawer';
 
 export const PkiPage: React.FC = () => {
   const [intermediates, setIntermediates] = useState<IntermediateCA[]>([]);
@@ -52,6 +55,30 @@ export const PkiPage: React.FC = () => {
   const [pemOutput, setPemOutput] = useState<{ title: string; content: string } | null>(null);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
+  const [certSearch, setCertSearch] = useState('');
+  const [certStatusFilter, setCertStatusFilter] = useState<'all' | 'valid' | 'revoked'>('all');
+  const [certPage, setCertPage] = useState(1);
+  const [certPageSize, setCertPageSize] = useState(25);
+  const [selectedCert, setSelectedCert] = useState<IssuedCertificate | null>(null);
+  const [pqcVerifyMsg, setPqcVerifyMsg] = useState('');
+
+  const filteredCerts = useMemo(() => {
+    const q = certSearch.trim().toLowerCase();
+    return certs.filter((c) => {
+      if (certStatusFilter === 'valid' && c.revoked) return false;
+      if (certStatusFilter === 'revoked' && !c.revoked) return false;
+      if (q) {
+        const hay = `${c.common_name} ${c.profile} ${c.algorithm} ${c.intermediate_name} ${c.serial_number}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [certs, certSearch, certStatusFilter]);
+
+  const pagedCerts = useMemo(() => {
+    const start = (certPage - 1) * certPageSize;
+    return filteredCerts.slice(start, start + certPageSize);
+  }, [filteredCerts, certPage, certPageSize]);
 
   const load = async () => {
     const [cas, cs, profs] = await Promise.all([
@@ -551,112 +578,233 @@ export const PkiPage: React.FC = () => {
         )}
       </div>
 
-      {/* Issued Certificates Table */}
-      <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-5 space-y-3">
-        <h3 className="text-sm font-semibold text-white flex items-center gap-2">
-          <FileCheck2 className="w-4 h-4 text-emerald-400" />
-          Issued Certificates ({certs.length})
-        </h3>
-        {certs.length === 0 ? (
-          <p className="text-sm text-slate-500 py-6 text-center">No leaf certificates issued yet.</p>
+      {/* Enterprise Full-Width Paginated Issued Certificates Table */}
+      <div className="bg-slate-900/70 border border-slate-800 rounded-2xl overflow-hidden">
+        <div className="px-5 py-4 border-b border-slate-800/80 flex flex-wrap items-center justify-between gap-3">
+          <h3 className="text-sm font-semibold text-white flex items-center gap-2">
+            <FileCheck2 className="w-4 h-4 text-emerald-400" />
+            Issued Certificates ({filteredCerts.length})
+          </h3>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative min-w-[220px]">
+              <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={certSearch}
+                onChange={(e) => { setCertSearch(e.target.value); setCertPage(1); }}
+                placeholder="Search CN, serial, issuer, profile..."
+                className="w-full pl-8 pr-3 py-1.5 bg-slate-950 border border-slate-800 rounded-lg text-xs text-white"
+              />
+            </div>
+            <select
+              value={certStatusFilter}
+              onChange={(e) => { setCertStatusFilter(e.target.value as typeof certStatusFilter); setCertPage(1); }}
+              className="px-2.5 py-1.5 bg-slate-950 border border-slate-800 rounded-lg text-xs text-white"
+            >
+              <option value="all">All Statuses</option>
+              <option value="valid">Valid</option>
+              <option value="revoked">Revoked</option>
+            </select>
+          </div>
+        </div>
+
+        {filteredCerts.length === 0 ? (
+          <p className="text-sm text-slate-500 py-12 text-center">No certificates match the current filter.</p>
         ) : (
-          <div className="space-y-2">
-            {certs.map((c) => (
-              <div
-                key={c.id}
-                className="p-3 rounded-xl bg-slate-950 border border-slate-800 flex flex-wrap items-center justify-between gap-3 text-xs"
-              >
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2">
-                    <span className="font-semibold text-white">{c.common_name}</span>
-                    <span className="px-2 py-0.5 rounded bg-indigo-500/15 text-indigo-300 border border-indigo-500/30 font-mono text-[10px]">
-                      {c.profile}
-                    </span>
-                    {c.algorithm?.includes('ML-DSA') && (
-                      <span className="px-2 py-0.5 rounded bg-purple-500/15 text-purple-300 border border-purple-500/30 font-mono text-[10px]">
-                        PQC HYBRID
-                      </span>
-                    )}
-                    {c.revoked ? (
-                      <span className="px-2 py-0.5 rounded bg-red-500/15 text-red-300 border border-red-500/30 text-[10px]">
-                        REVOKED
-                      </span>
-                    ) : (
-                      <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 text-[10px]">
-                        VALID
-                      </span>
-                    )}
-                  </div>
-                  <div className="text-slate-500 font-mono mt-1">
-                    Sub-CA: {c.intermediate_name} · Serial: {c.serial_number.slice(0, 16)}… · Expires {new Date(c.not_after).toLocaleDateString()}
-                  </div>
-                  {/* Smallstep-style Expiry Progress Bar & Hybrid Dual-Signature Strip */}
-                  {(() => {
-                    const totalMs = Math.max(1, new Date(c.not_after).getTime() - new Date(c.not_before).getTime());
-                    const remainMs = Math.max(0, new Date(c.not_after).getTime() - Date.now());
-                    const pct = Math.min(100, Math.round((remainMs / totalMs) * 100));
-                    const daysLeft = Math.ceil(remainMs / (1000 * 60 * 60 * 24));
-                    const barColor = c.revoked || daysLeft <= 0 ? 'bg-red-500' : daysLeft <= 30 ? 'bg-amber-500' : 'bg-emerald-500';
-                    return (
-                      <div className="mt-2 space-y-1.5">
-                        <div className="flex items-center gap-2 max-w-xs">
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-slate-800/90 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                  <th className="py-3 px-5">Common Name</th>
+                  <th className="py-3 px-4">Profile</th>
+                  <th className="py-3 px-4">Algorithm</th>
+                  <th className="py-3 px-4">Issuer Sub-CA</th>
+                  <th className="py-3 px-4">Validity</th>
+                  <th className="py-3 px-5 text-right">Status</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-800/70 text-xs">
+                {pagedCerts.map((c) => {
+                  const totalMs = Math.max(1, new Date(c.not_after).getTime() - new Date(c.not_before).getTime());
+                  const remainMs = Math.max(0, new Date(c.not_after).getTime() - Date.now());
+                  const pct = Math.min(100, Math.round((remainMs / totalMs) * 100));
+                  const daysLeft = Math.ceil(remainMs / (1000 * 60 * 60 * 24));
+                  const barColor = c.revoked || daysLeft <= 0 ? 'bg-red-500' : daysLeft <= 30 ? 'bg-amber-500' : 'bg-emerald-500';
+                  return (
+                    <tr
+                      key={c.id}
+                      onClick={() => {
+                        setSelectedCert(c);
+                        setPqcVerifyMsg('');
+                      }}
+                      className={`cursor-pointer transition ${
+                        selectedCert?.id === c.id ? 'bg-indigo-500/10' : 'hover:bg-slate-800/40'
+                      }`}
+                    >
+                      <td className="py-3.5 px-5">
+                        <div className="font-medium text-sm text-white">{c.common_name}</div>
+                        <div className="text-[11px] text-slate-500 mt-0.5">Serial {c.serial_number.slice(0, 14)}…</div>
+                      </td>
+                      <td className="py-3.5 px-4">
+                        <span className="px-2 py-0.5 rounded bg-indigo-500/15 text-indigo-300 border border-indigo-500/30 text-[11px]">
+                          {c.profile}
+                        </span>
+                      </td>
+                      <td className="py-3.5 px-4 text-slate-300">
+                        <div className="flex items-center gap-1.5">
+                          <span>{c.algorithm}</span>
+                          {c.algorithm?.includes('ML-DSA') && (
+                            <span className="px-1.5 py-0.5 rounded bg-purple-500/15 text-purple-300 border border-purple-500/30 text-[10px] font-semibold">
+                              PQC
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                      <td className="py-3.5 px-4 text-slate-400">{c.intermediate_name}</td>
+                      <td className="py-3.5 px-4">
+                        <div className="flex items-center gap-2 w-32">
                           <div className="flex-1 h-1.5 rounded-full bg-slate-800 overflow-hidden">
                             <div className={`h-full ${barColor}`} style={{ width: `${c.revoked ? 100 : pct}%` }} />
                           </div>
-                          <span className="text-[10px] font-mono text-slate-400">
-                            {c.revoked ? 'revoked' : `${daysLeft}d left`}
+                          <span className="text-[11px] text-slate-400 shrink-0">
+                            {c.revoked ? 'revoked' : `${daysLeft}d`}
                           </span>
                         </div>
-                        {c.algorithm?.includes('ML-DSA') && (
-                          <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono">
-                            <span className="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-800 text-slate-300">
-                              Classical: ECDSA-P256
-                            </span>
-                            <span className="text-slate-600">+</span>
-                            <span className="px-1.5 py-0.5 rounded bg-indigo-500/15 border border-indigo-500/30 text-indigo-300">
-                              PQC: NIST FIPS 204 ML-DSA-65 (OID 2.16.840.1.101.3.4.3.18)
-                            </span>
-                          </div>
+                      </td>
+                      <td className="py-3.5 px-5 text-right">
+                        {c.revoked ? (
+                          <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-red-500/10 text-red-400 border border-red-500/30 text-[11px] font-medium">
+                            <span className="w-1.5 h-1.5 rounded-full bg-red-500" /> Revoked
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/30 text-[11px] font-medium">
+                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" /> Valid
+                          </span>
                         )}
-                      </div>
-                    );
-                  })()}
-                </div>
-                <div className="flex items-center gap-2">
-                  <button
-                    onClick={async () => {
-                      setError('');
-                      try {
-                        const res = await api.post<{ pqc_valid: boolean; detail: string }>(`/pki/v2/certificates/${c.id}/verify-pqc`);
-                        setNotice(`${c.common_name}: ${res.detail}`);
-                      } catch (err) {
-                        setError(err instanceof Error ? err.message : 'PQC verify failed');
-                      }
-                    }}
-                    className="px-2.5 py-1 rounded bg-purple-500/15 hover:bg-purple-500/25 text-purple-300 border border-purple-500/30"
-                  >
-                    Verify PQC
-                  </button>
-                  <button
-                    onClick={() => setPemOutput({ title: `Certificate — ${c.common_name}`, content: c.certificate_pem })}
-                    className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200"
-                  >
-                    View PEM
-                  </button>
-                  {!c.revoked && (
-                    <button
-                      onClick={() => handleRevoke(c.id)}
-                      className="px-2.5 py-1 rounded bg-red-500/15 hover:bg-red-500/25 text-red-300 border border-red-500/30 flex items-center gap-1"
-                    >
-                      <ShieldAlert className="w-3 h-3" /> Revoke
-                    </button>
-                  )}
-                </div>
-              </div>
-            ))}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
           </div>
         )}
+
+        <TablePagination
+          total={filteredCerts.length}
+          page={certPage}
+          pageSize={certPageSize}
+          onPageChange={setCertPage}
+          onPageSizeChange={setCertPageSize}
+        />
       </div>
+
+      {/* Slide-Over Certificate Object Drawer */}
+      <SlideOverDrawer
+        open={!!selectedCert}
+        onClose={() => setSelectedCert(null)}
+        title={selectedCert?.common_name || ''}
+        subtitle={selectedCert ? `Serial: ${selectedCert.serial_number} · Issuer: ${selectedCert.intermediate_name}` : ''}
+        headerExtra={
+          selectedCert && (
+            <span
+              className={`px-2 py-0.5 rounded-full text-xs border ${
+                selectedCert.revoked
+                  ? 'bg-red-500/10 text-red-400 border-red-500/30'
+                  : 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30'
+              }`}
+            >
+              {selectedCert.revoked ? 'Revoked' : 'Valid'}
+            </span>
+          )
+        }
+      >
+        {selectedCert && (
+          <>
+            <div className="grid grid-cols-2 gap-3 text-xs">
+              <div className="p-3 rounded-xl bg-slate-950/70 border border-slate-800">
+                <div className="text-slate-500">Profile</div>
+                <div className="font-semibold text-white mt-1">{selectedCert.profile}</div>
+              </div>
+              <div className="p-3 rounded-xl bg-slate-950/70 border border-slate-800">
+                <div className="text-slate-500">Algorithm</div>
+                <div className="font-semibold text-white mt-1">{selectedCert.algorithm}</div>
+              </div>
+              <div className="p-3 rounded-xl bg-slate-950/70 border border-slate-800">
+                <div className="text-slate-500">Not Before</div>
+                <div className="font-semibold text-white mt-1">{new Date(selectedCert.not_before).toLocaleString()}</div>
+              </div>
+              <div className="p-3 rounded-xl bg-slate-950/70 border border-slate-800">
+                <div className="text-slate-500">Not After (Expiry)</div>
+                <div className="font-semibold text-white mt-1">{new Date(selectedCert.not_after).toLocaleString()}</div>
+              </div>
+            </div>
+
+            {selectedCert.algorithm?.includes('ML-DSA') && (
+              <div className="p-4 rounded-xl bg-indigo-500/10 border border-indigo-500/30 space-y-2">
+                <div className="text-xs font-semibold text-indigo-300">Hybrid Post-Quantum X.509 Signatures</div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                  <div className="p-2.5 rounded-lg bg-slate-950/80 border border-slate-800">
+                    <div className="text-[10px] uppercase text-slate-500">Classical Signature</div>
+                    <div className="font-semibold text-white mt-0.5">ECDSA-P256 (SHA-256)</div>
+                  </div>
+                  <div className="p-2.5 rounded-lg bg-slate-950/80 border border-indigo-500/30">
+                    <div className="text-[10px] uppercase text-indigo-400">Post-Quantum Extension</div>
+                    <div className="font-semibold text-white mt-0.5">NIST FIPS 204 ML-DSA-65</div>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            <div className="flex flex-wrap gap-2">
+              <button
+                onClick={async () => {
+                  setError('');
+                  try {
+                    const res = await api.post<{ pqc_valid: boolean; detail: string }>(`/pki/v2/certificates/${selectedCert.id}/verify-pqc`);
+                    setPqcVerifyMsg(res.detail);
+                  } catch (err) {
+                    setError(err instanceof Error ? err.message : 'PQC verify failed');
+                  }
+                }}
+                className="px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-medium text-white"
+              >
+                Verify PQC Signature
+              </button>
+              <button
+                onClick={() => copyText(selectedCert.certificate_pem, 'Certificate PEM')}
+                className="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-white flex items-center gap-1.5"
+              >
+                <Copy className="w-3.5 h-3.5" /> Copy PEM
+              </button>
+              {!selectedCert.revoked && (
+                <button
+                  onClick={async () => {
+                    await handleRevoke(selectedCert.id);
+                    setSelectedCert(null);
+                  }}
+                  className="px-3.5 py-2 rounded-lg bg-red-500/15 hover:bg-red-500/25 text-red-300 border border-red-500/30 text-xs flex items-center gap-1.5"
+                >
+                  <ShieldAlert className="w-3.5 h-3.5" /> Revoke Certificate
+                </button>
+              )}
+            </div>
+
+            {pqcVerifyMsg && (
+              <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-300">
+                {pqcVerifyMsg}
+              </div>
+            )}
+
+            <div className="space-y-1.5">
+              <div className="text-xs font-semibold text-slate-400">X.509 Certificate PEM</div>
+              <pre className="font-mono text-[11px] text-emerald-300 bg-slate-950 border border-slate-800 p-3.5 rounded-xl overflow-x-auto max-h-72">
+                {selectedCert.certificate_pem}
+              </pre>
+            </div>
+          </>
+        )}
+      </SlideOverDrawer>
     </div>
   );
 };
