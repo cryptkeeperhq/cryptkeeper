@@ -165,34 +165,53 @@ func (c *PostgresCoordinator) heartbeatAndElect() {
 	if err == nil {
 		c.leaderID.Store(leader)
 		c.isLeader.Store(leader == c.nodeID)
+	} else {
+		// Step down immediately on DB error to prevent split-brain leader execution
+		c.isLeader.Store(false)
 	}
 }
 
 func (c *PostgresCoordinator) listenLoop() {
-	ln := c.db.Listen(context.Background(), clusterChannel)
-	defer ln.Close()
-	ch := ln.Channel()
 	for {
 		select {
 		case <-c.stopCh:
 			return
-		case msg, ok := <-ch:
-			if !ok {
+		default:
+		}
+		ln := c.db.Listen(context.Background(), clusterChannel)
+		ch := ln.Channel()
+		closed := false
+		for !closed {
+			select {
+			case <-c.stopCh:
+				_ = ln.Close()
 				return
+			case msg, ok := <-ch:
+				if !ok {
+					closed = true
+					break
+				}
+				var ev Event
+				if err := json.Unmarshal([]byte(msg.Payload), &ev); err != nil {
+					continue
+				}
+				if ev.OriginID == c.nodeID {
+					continue // Ignore our own echoes
+				}
+				c.mu.RLock()
+				subs := append([]func(Event){}, c.subscribers...)
+				c.mu.RUnlock()
+				for _, fn := range subs {
+					go fn(ev)
+				}
 			}
-			var ev Event
-			if err := json.Unmarshal([]byte(msg.Payload), &ev); err != nil {
-				continue
-			}
-			if ev.OriginID == c.nodeID {
-				continue // Ignore our own echoes
-			}
-			c.mu.RLock()
-			subs := append([]func(Event){}, c.subscribers...)
-			c.mu.RUnlock()
-			for _, fn := range subs {
-				go fn(ev)
-			}
+		}
+		_ = ln.Close()
+		// Reconnect after brief backoff if Postgres closed the LISTEN channel
+		select {
+		case <-c.stopCh:
+			return
+		case <-time.After(2 * time.Second):
 		}
 	}
 }

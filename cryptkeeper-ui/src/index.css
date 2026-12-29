@@ -76,13 +76,29 @@ html.light .bg-slate-800\/40 {
   color: #0f172a !important;
 }
 
+html.light .bg-slate-700 {
+  background-color: #cbd5e1 !important;
+}
+
 html.light .hover\:bg-slate-800:hover,
+html.light .hover\:bg-slate-700:hover {
+  background-color: #e2e8f0 !important;
+}
+
 html.light .hover\:bg-slate-800\/60:hover,
 html.light .hover\:bg-slate-800\/50:hover,
 html.light .hover\:bg-slate-800\/40:hover,
-html.light .hover\:bg-slate-800\/30:hover,
-html.light .hover\:bg-slate-700:hover {
+html.light .hover\:bg-slate-800\/30:hover {
   background-color: #f1f5f9 !important;
+}
+
+html.light .hover\:border-slate-700:hover {
+  border-color: #cbd5e1 !important;
+}
+
+html.light .hover\:text-white:hover,
+html.light .hover\:text-slate-200:hover {
+  color: #0f172a !important;
 }
 
 html.light .border-slate-800,

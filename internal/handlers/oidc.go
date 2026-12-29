@@ -1,17 +1,20 @@
 package handlers
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
+	"math/big"
 	"net/http"
 	"net/url"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/cryptkeeperhq/cryptkeeper/internal/models"
@@ -21,21 +24,69 @@ import (
 )
 
 type oidcPendingState struct {
-	ProviderID   string
-	CodeVerifier string
-	ReturnUI     string
-	ExpiresAt    time.Time
+	tableName    struct{}  `pg:"oidc_states"`
+	State        string    `pg:"state,pk"`
+	ProviderID   string    `pg:"provider_id,notnull"`
+	CodeVerifier string    `pg:"code_verifier,notnull"`
+	ReturnUI     string    `pg:"return_ui,notnull"`
+	ExpiresAt    time.Time `pg:"expires_at,notnull"`
 }
 
-var (
-	oidcStateMu sync.Mutex
-	oidcStates  = map[string]oidcPendingState{}
-)
+func (h *Handler) ensureOIDCStateTable() {
+	_, _ = h.DB.Exec(`
+		CREATE TABLE IF NOT EXISTS oidc_states (
+			state         TEXT PRIMARY KEY,
+			provider_id   TEXT NOT NULL,
+			code_verifier TEXT NOT NULL,
+			return_ui     TEXT NOT NULL,
+			expires_at    TIMESTAMPTZ NOT NULL
+		)
+	`)
+}
+
+// sanitizeReturnURL prevents open-redirect JWT theft by only permitting
+// same-host, localhost, or provider-configured redirect origins.
+func sanitizeReturnURL(raw string, r *http.Request, p *models.OIDCProvider) string {
+	fallback := "http://localhost:3000"
+	if r != nil && r.Host != "" {
+		scheme := "https"
+		if r.TLS == nil {
+			scheme = "http"
+		}
+		fallback = scheme + "://" + r.Host
+	}
+	if raw == "" {
+		return fallback
+	}
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return fallback
+	}
+	allowedHosts := map[string]bool{
+		"localhost":      true,
+		"localhost:3000": true,
+		"127.0.0.1":      true,
+		"127.0.0.1:3000": true,
+	}
+	if r != nil && r.Host != "" {
+		allowedHosts[strings.ToLower(r.Host)] = true
+	}
+	if p != nil && p.RedirectURI != "" {
+		if pu, err := url.Parse(p.RedirectURI); err == nil && pu.Host != "" {
+			allowedHosts[strings.ToLower(pu.Host)] = true
+		}
+	}
+	if !allowedHosts[strings.ToLower(u.Host)] {
+		return fallback
+	}
+	return u.Scheme + "://" + u.Host
+}
 
 type oidcDiscovery struct {
 	AuthorizationEndpoint string `json:"authorization_endpoint"`
 	TokenEndpoint         string `json:"token_endpoint"`
 	UserinfoEndpoint      string `json:"userinfo_endpoint"`
+	JwksURI               string `json:"jwks_uri"`
 }
 
 func fetchOIDCDiscovery(issuer string) (*oidcDiscovery, error) {
@@ -178,18 +229,20 @@ func (h *Handler) StartOIDCLogin(w http.ResponseWriter, r *http.Request) {
 	chSum := sha256.Sum256([]byte(verifier))
 	challenge := base64.RawURLEncoding.EncodeToString(chSum[:])
 
-	returnUI := r.URL.Query().Get("return_url")
-	if returnUI == "" {
-		returnUI = "http://localhost:3000"
-	}
-	oidcStateMu.Lock()
-	oidcStates[state] = oidcPendingState{
+	returnUI := sanitizeReturnURL(r.URL.Query().Get("return_url"), r, &p)
+	h.ensureOIDCStateTable()
+	_, _ = h.DB.Model((*oidcPendingState)(nil)).Where("expires_at < ?", time.Now().UTC()).Delete()
+	_, err = h.DB.Model(&oidcPendingState{
+		State:        state,
 		ProviderID:   p.ID,
 		CodeVerifier: verifier,
 		ReturnUI:     returnUI,
 		ExpiresAt:    time.Now().UTC().Add(10 * time.Minute),
+	}).Insert()
+	if err != nil {
+		http.Error(w, "Failed to persist OIDC state", http.StatusInternalServerError)
+		return
 	}
-	oidcStateMu.Unlock()
 
 	redirectURI := p.RedirectURI
 	if redirectURI == "" {
@@ -219,11 +272,13 @@ func (h *Handler) OIDCCallback(w http.ResponseWriter, r *http.Request) {
 	state := r.URL.Query().Get("state")
 	code := r.URL.Query().Get("code")
 
-	oidcStateMu.Lock()
-	pending, ok := oidcStates[state]
-	delete(oidcStates, state)
-	oidcStateMu.Unlock()
-	if !ok || pending.ProviderID != id || time.Now().UTC().After(pending.ExpiresAt) {
+	h.ensureOIDCStateTable()
+	var pending oidcPendingState
+	err := h.DB.Model(&pending).Where("state = ?", state).First()
+	if err == nil {
+		_, _ = h.DB.Model(&pending).WherePK().Delete()
+	}
+	if err != nil || pending.ProviderID != id || time.Now().UTC().After(pending.ExpiresAt) {
 		http.Error(w, "Invalid or expired OIDC state", http.StatusBadRequest)
 		return
 	}
@@ -385,7 +440,108 @@ func ResolveOIDCGroupMappings(p *models.OIDCProvider, groups []string) []models.
 	return matched
 }
 
+// verifyOIDCJWTWithJWKS fetches the provider's JWKS from discovery and
+// cryptographically verifies the JWT signature, exp, nbf, iss, and aud claims.
+func verifyOIDCJWTWithJWKS(rawJWT string, p *models.OIDCProvider) error {
+	disc, err := fetchOIDCDiscovery(p.IssuerURL)
+	if err != nil {
+		return fmt.Errorf("OIDC discovery failed: %w", err)
+	}
+	if disc.JwksURI == "" {
+		return fmt.Errorf("OIDC provider discovery missing jwks_uri")
+	}
+
+	resp, err := (&http.Client{Timeout: 8 * time.Second}).Get(disc.JwksURI)
+	if err != nil {
+		return fmt.Errorf("fetch JWKS failed: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		return fmt.Errorf("JWKS endpoint returned HTTP %d", resp.StatusCode)
+	}
+	var jwks struct {
+		Keys []struct {
+			Kty string `json:"kty"`
+			Kid string `json:"kid"`
+			N   string `json:"n"`
+			E   string `json:"e"`
+			Crv string `json:"crv"`
+			X   string `json:"x"`
+			Y   string `json:"y"`
+		} `json:"keys"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&jwks); err != nil {
+		return fmt.Errorf("decode JWKS: %w", err)
+	}
+
+	parserOpts := []jwt.ParserOption{
+		jwt.WithValidMethods([]string{"RS256", "RS384", "RS512", "ES256", "ES384", "ES512"}),
+		jwt.WithExpirationRequired(),
+		jwt.WithIssuer(strings.TrimRight(p.IssuerURL, "/")),
+	}
+	if p.ClientID != "" {
+		parserOpts = append(parserOpts, jwt.WithAudience(p.ClientID))
+	}
+
+	token, err := jwt.Parse(rawJWT, func(t *jwt.Token) (interface{}, error) {
+		kid, _ := t.Header["kid"].(string)
+		for _, k := range jwks.Keys {
+			if kid != "" && k.Kid != "" && k.Kid != kid {
+				continue
+			}
+			switch k.Kty {
+			case "RSA":
+				nb, err := base64.RawURLEncoding.DecodeString(k.N)
+				if err != nil {
+					continue
+				}
+				eb, err := base64.RawURLEncoding.DecodeString(k.E)
+				if err != nil {
+					continue
+				}
+				return &rsa.PublicKey{
+					N: new(big.Int).SetBytes(nb),
+					E: int(new(big.Int).SetBytes(eb).Int64()),
+				}, nil
+			case "EC":
+				xb, err := base64.RawURLEncoding.DecodeString(k.X)
+				if err != nil {
+					continue
+				}
+				yb, err := base64.RawURLEncoding.DecodeString(k.Y)
+				if err != nil {
+					continue
+				}
+				var curve elliptic.Curve
+				switch k.Crv {
+				case "P-256":
+					curve = elliptic.P256()
+				case "P-384":
+					curve = elliptic.P384()
+				case "P-521":
+					curve = elliptic.P521()
+				default:
+					continue
+				}
+				return &ecdsa.PublicKey{
+					Curve: curve,
+					X:     new(big.Int).SetBytes(xb),
+					Y:     new(big.Int).SetBytes(yb),
+				}, nil
+			}
+		}
+		return nil, fmt.Errorf("no matching signing key found in JWKS for kid=%q", kid)
+	}, parserOpts...)
+	if err != nil || !token.Valid {
+		return fmt.Errorf("OIDC token verification failed: %w", err)
+	}
+	return nil
+}
+
 func (h *Handler) mintSessionFromOIDCClaims(p *models.OIDCProvider, rawIDToken string) (string, string, error) {
+	if err := verifyOIDCJWTWithJWKS(rawIDToken, p); err != nil {
+		return "", "", err
+	}
 	username, groups, iss, err := ParseOIDCClaims(rawIDToken, p.GroupsClaim)
 	if err != nil {
 		return "", "", err

@@ -86,7 +86,7 @@ export const LoginPage: React.FC<Props> = ({ onAuthenticated }) => {
               onClick={() => { setMode('login'); setError(''); setSuccess(''); }}
               className={`py-2 text-sm font-medium rounded-lg transition ${
                 mode === 'login'
-                  ? 'bg-slate-800 text-white shadow'
+                  ? 'bg-indigo-600 text-white shadow'
                   : 'text-slate-400 hover:text-slate-200'
               }`}
             >
@@ -97,7 +97,7 @@ export const LoginPage: React.FC<Props> = ({ onAuthenticated }) => {
               onClick={() => { setMode('register'); setError(''); setSuccess(''); }}
               className={`py-2 text-sm font-medium rounded-lg transition ${
                 mode === 'register'
-                  ? 'bg-slate-800 text-white shadow'
+                  ? 'bg-indigo-600 text-white shadow'
                   : 'text-slate-400 hover:text-slate-200'
               }`}
             >

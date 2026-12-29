@@ -17,7 +17,7 @@ import {
   Search,
   ChevronRight,
 } from 'lucide-react';
-import { clearAuthSession, getToken, getUsername } from './api';
+import { api, clearAuthSession, getToken, getUsername } from './api';
 import { LoginPage } from './pages/LoginPage';
 import { OverviewPage } from './pages/OverviewPage';
 import { KmsPage } from './pages/KmsPage';
@@ -77,6 +77,7 @@ export default function App() {
     return localStorage.getItem('ck_guide_open') === 'true';
   });
   const [paletteOpen, setPaletteOpen] = useState<boolean>(false);
+  const [sealed, setSealed] = useState<boolean>(false);
   const [theme, setTheme] = useState<'dark' | 'light'>(() => {
     const saved = localStorage.getItem('ck_theme');
     return saved === 'light' ? 'light' : 'dark';
@@ -112,19 +113,19 @@ export default function App() {
     if (!window.location.hash) {
       window.location.hash = `#/${tab}`;
     }
-    const activeMeta = (() => {
-    for (const g of NAV_GROUPS) {
-      const found = g.items.find((i) => i.id === tab);
-      if (found) return { group: g.label, label: found.label };
-    }
-    return { group: 'Platform', label: 'Overview' };
-  })();
-  const initials = (username || 'U').slice(0, 2).toUpperCase();
-
-  return () => window.removeEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
   }, []);
 
   useEffect(() => {
+    if (!authed) {
+      setPaletteOpen(false);
+      return;
+    }
+    api
+      .get<{ sealed: boolean }>('/admin/seal/status')
+      .then((s) => setSealed(!!s?.sealed))
+      .catch(() => {});
+
     const onUnauth = () => setAuthed(false);
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
@@ -134,32 +135,14 @@ export default function App() {
     };
     window.addEventListener('ck:unauthorized', onUnauth);
     window.addEventListener('keydown', onKeyDown);
-    const activeMeta = (() => {
-    for (const g of NAV_GROUPS) {
-      const found = g.items.find((i) => i.id === tab);
-      if (found) return { group: g.label, label: found.label };
-    }
-    return { group: 'Platform', label: 'Overview' };
-  })();
-  const initials = (username || 'U').slice(0, 2).toUpperCase();
-
-  return () => {
+    return () => {
       window.removeEventListener('ck:unauthorized', onUnauth);
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, []);
+  }, [authed]);
 
   if (!authed) {
-    const activeMeta = (() => {
-    for (const g of NAV_GROUPS) {
-      const found = g.items.find((i) => i.id === tab);
-      if (found) return { group: g.label, label: found.label };
-    }
-    return { group: 'Platform', label: 'Overview' };
-  })();
-  const initials = (username || 'U').slice(0, 2).toUpperCase();
-
-  return (
+    return (
       <LoginPage
         onAuthenticated={(u) => {
           setUsername(u);
@@ -234,7 +217,9 @@ export default function App() {
             </div>
             <div className="min-w-0">
               <div className="text-xs font-semibold text-white truncate">{username}</div>
-              <div className="text-[11px] text-emerald-400">● Unsealed</div>
+              <div className={`text-[11px] ${sealed ? 'text-amber-400' : 'text-emerald-400'}`}>
+                ● {sealed ? 'Sealed' : 'Unsealed'}
+              </div>
             </div>
           </div>
           <div className="flex items-center gap-1">

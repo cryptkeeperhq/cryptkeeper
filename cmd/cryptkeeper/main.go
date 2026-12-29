@@ -4,10 +4,8 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
-	"encoding/base64"
 	"fmt"
 	"log"
-	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -16,22 +14,8 @@ import (
 
 	"github.com/cryptkeeperhq/cryptkeeper/config"
 	"github.com/cryptkeeperhq/cryptkeeper/internal/handlers"
-	pb "github.com/cryptkeeperhq/cryptkeeper/proto/transit"
 	ghandlers "github.com/gorilla/handlers"
-	"google.golang.org/grpc"
 )
-
-type TransitServer struct {
-	pb.UnimplementedTransitServiceServer
-	handler *handlers.Handler
-}
-
-// Implement the Encrypt method
-func (s *TransitServer) Encrypt(ctx context.Context, req *pb.EncryptRequest) (*pb.EncryptResponse, error) {
-	// ciphertext, _ := s.handler.GetEncryptedValue(req.KeyId, string(req.Plaintext))
-	ciphertext := []byte("return")
-	return &pb.EncryptResponse{Ciphertext: []byte(base64.StdEncoding.EncodeToString(ciphertext))}, nil
-}
 
 func main() {
 
@@ -101,22 +85,6 @@ func main() {
 			log.Fatalf("Failed to start KMIP server: %v", err)
 		}
 	}
-
-	// gRPC Server setup
-	grpcServer := grpc.NewServer()
-	pb.RegisterTransitServiceServer(grpcServer, &TransitServer{handler: h})
-
-	go func() {
-		lis, err := net.Listen("tcp", fmt.Sprintf(":%d", 50051))
-		if err != nil {
-			log.Fatalf("Failed to listen on port %d: %v", 50051, err)
-		}
-
-		log.Printf("gRPC Server running on port %d", 50051)
-		if err := grpcServer.Serve(lis); err != nil {
-			log.Fatalf("Failed to serve gRPC server: %v", err)
-		}
-	}()
 
 	// Wait for exit signal
 	sigchan := make(chan os.Signal, 1)

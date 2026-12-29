@@ -49,7 +49,7 @@ func (h *Handler) Authenticate(next http.Handler) http.Handler {
 
 			identity = utils.UserIdentity{
 				UserID:   svcTok.ID,
-				Username: "token:" + svcTok.Name,
+				Username: "token:" + svcTok.ID,
 			}
 		} else {
 			// Standard JWT v5 authentication
@@ -132,6 +132,22 @@ func (h *Handler) CheckPermission(permission string, next http.Handler) http.Han
 	})
 }
 
+// RequirePermission enforces RBAC on control-plane and subsystem routes.
+func (h *Handler) RequirePermission(resourceType, action string, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		identity, ok := r.Context().Value("identity").(utils.Identity)
+		if !ok {
+			http.Error(w, "Access denied", http.StatusForbidden)
+			return
+		}
+		if !h.hasResourcePermission(identity.GetUsername(), resourceType, action, "*") {
+			http.Error(w, fmt.Sprintf("Access denied by RBAC policy (%s:%s)", resourceType, action), http.StatusForbidden)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 func (h *Handler) hasRBACPermission(username, permission string) bool {
 	return h.hasResourcePermission(username, "secret", permission, "*")
 }
@@ -141,11 +157,11 @@ func (h *Handler) hasResourcePermission(username, resourceType, action, target s
 }
 
 func (h *Handler) hasResourcePermissionAny(username, resourceType, action string, targets ...string) bool {
-	// Service tokens carry their role & resource scope directly
+	// Service tokens carry their role & resource scope directly (looked up by unique token ID)
 	if strings.HasPrefix(username, "token:") {
-		tokName := strings.TrimPrefix(username, "token:")
+		tokID := strings.TrimPrefix(username, "token:")
 		var tok models.ServiceToken
-		if err := h.DB.Model(&tok).Where("name = ? AND revoked = false", tokName).First(); err != nil {
+		if err := h.DB.Model(&tok).Where("id = ? AND revoked = false", tokID).First(); err != nil {
 			return false
 		}
 		b := models.RoleBinding{
@@ -164,8 +180,17 @@ func (h *Handler) hasResourcePermissionAny(username, resourceType, action string
 
 	var bindings []models.RoleBinding
 	err := h.DB.Model(&bindings).Where("principal_id = ?", username).Select()
-	if err != nil || len(bindings) == 0 {
-		// Bootstrap convenience: if user has no explicit role bindings yet, allow access so first-time setup isn't blocked
+	if err != nil {
+		// Fail closed on database errors
+		return false
+	}
+	if len(bindings) == 0 {
+		// Only allow bootstrap fallback when ZERO role bindings exist in the entire cluster.
+		// Once RBAC is configured (any binding exists), users without bindings are denied by default.
+		totalBindings, countErr := h.DB.Model((*models.RoleBinding)(nil)).Count()
+		if countErr != nil || totalBindings > 0 {
+			return false
+		}
 		return true
 	}
 
@@ -238,8 +263,25 @@ func BindingAllows(b models.RoleBinding, resourceType, action, target string) bo
 	}
 
 	// 3. Check resource pattern(s)
-	if target == "" || target == "*" || len(b.ResourcePatterns) == 0 {
+	if len(b.ResourcePatterns) == 0 {
 		return true
+	}
+	if target == "*" {
+		for _, pat := range b.ResourcePatterns {
+			if pat == "*" || pat == "/*" {
+				return true
+			}
+		}
+		return false
+	}
+	if target == "" {
+		// Empty target only allowed if binding is wildcard-scoped
+		for _, pat := range b.ResourcePatterns {
+			if pat == "*" || pat == "/*" {
+				return true
+			}
+		}
+		return false
 	}
 	for _, pat := range b.ResourcePatterns {
 		if MatchesResourcePattern(pat, target) {

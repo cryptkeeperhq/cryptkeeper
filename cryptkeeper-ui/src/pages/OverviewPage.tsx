@@ -64,18 +64,20 @@ export const OverviewPage: React.FC<Props> = ({ onNavigate }) => {
   const [cluster, setCluster] = useState<ClusterStatus | null>(null);
   const [certs, setCerts] = useState<IssuedCertificate[]>([]);
   const [quorum, setQuorum] = useState<QuorumReq[]>([]);
+  const [sealed, setSealed] = useState(false);
   const [loading, setLoading] = useState(true);
 
   const load = async () => {
     setLoading(true);
     try {
-      const [k, w, km, cl, cr, qr] = await Promise.all([
+      const [k, w, km, cl, cr, qr, sl] = await Promise.all([
         api.get<ManagedKey[]>('/kms/keys').catch(() => []),
         api.get<WALStatus>('/wal/status').catch(() => null),
         api.get<KMIPStatus>('/kmip/status').catch(() => null),
         api.get<ClusterStatus>('/cluster/status').catch(() => null),
         api.get<IssuedCertificate[]>('/pki/v2/certificates').catch(() => []),
         api.get<QuorumReq[]>('/quorum/requests').catch(() => []),
+        api.get<{ sealed: boolean }>('/admin/seal/status').catch(() => ({ sealed: false })),
       ]);
       setKeys(Array.isArray(k) ? k : []);
       setWal(w);
@@ -83,6 +85,7 @@ export const OverviewPage: React.FC<Props> = ({ onNavigate }) => {
       setCluster(cl);
       setCerts(Array.isArray(cr) ? cr : []);
       setQuorum(Array.isArray(qr) ? qr : []);
+      setSealed(!!sl?.sealed);
     } finally {
       setLoading(false);
     }
@@ -140,8 +143,15 @@ export const OverviewPage: React.FC<Props> = ({ onNavigate }) => {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <span className="px-2.5 py-1.5 rounded-lg bg-emerald-500/10 text-emerald-400 border border-emerald-500/25 text-xs font-medium inline-flex items-center gap-1.5">
-            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" /> Vault Unsealed
+          <span
+            className={`px-2.5 py-1.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 ${
+              sealed
+                ? 'bg-amber-500/10 text-amber-400 border-amber-500/25'
+                : 'bg-emerald-500/10 text-emerald-400 border-emerald-500/25'
+            }`}
+          >
+            <span className={`w-1.5 h-1.5 rounded-full ${sealed ? 'bg-amber-400' : 'bg-emerald-400'}`} />
+            {sealed ? 'Vault Sealed' : 'Vault Unsealed'}
           </span>
           <button
             onClick={load}
@@ -479,21 +489,27 @@ export const OverviewPage: React.FC<Props> = ({ onNavigate }) => {
           <div className="px-5 py-3.5 border-t border-slate-800/80 bg-slate-950/60 space-y-1.5 text-xs">
             <div className="flex items-center justify-between text-slate-400">
               <span className="inline-flex items-center gap-1.5">
-                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" /> WAL AEAD Encryption
+                <CheckCircle2 className={`w-3.5 h-3.5 ${wal?.enabled ? 'text-emerald-400' : 'text-slate-500'}`} /> WAL AEAD Encryption
               </span>
-              <span className="text-emerald-400 font-medium">Enabled</span>
+              <span className={`font-medium ${wal?.enabled ? 'text-emerald-400' : 'text-slate-400'}`}>
+                {wal?.enabled ? 'Enabled' : 'Disabled'}
+              </span>
             </div>
             <div className="flex items-center justify-between text-slate-400">
               <span className="inline-flex items-center gap-1.5">
-                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" /> KMIP Mutual TLS
+                <CheckCircle2 className={`w-3.5 h-3.5 ${kmip?.listening ? 'text-emerald-400' : 'text-slate-500'}`} /> KMIP Mutual TLS
               </span>
-              <span className="text-emerald-400 font-medium">Enforced</span>
+              <span className={`font-medium ${kmip?.listening ? 'text-emerald-400' : 'text-slate-400'}`}>
+                {kmip?.listening ? 'Enforced' : 'Offline'}
+              </span>
             </div>
             <div className="flex items-center justify-between text-slate-400">
               <span className="inline-flex items-center gap-1.5">
                 <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" /> Compromised Keys
               </span>
-              <span className="text-emerald-400 font-medium">0</span>
+              <span className={`font-medium ${keys.some((k) => k.state === 'Compromised') ? 'text-red-400' : 'text-emerald-400'}`}>
+                {keys.filter((k) => k.state === 'Compromised').length}
+              </span>
             </div>
           </div>
         </div>

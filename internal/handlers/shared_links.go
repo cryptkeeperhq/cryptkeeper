@@ -32,6 +32,22 @@ func (h *Handler) CreateSharedLink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Verify caller has read permission on the secret's namespace (prevents IDOR across namespaces)
+	var targetSecret models.Secret
+	if err := h.DB.Model(&targetSecret).Where("id = ?", request.SecretID).First(); err != nil {
+		http.Error(w, "Secret not found", http.StatusNotFound)
+		return
+	}
+	var targetPath models.Path
+	if err := h.DB.Model(&targetPath).Where("id = ?", targetSecret.PathID).First(); err != nil {
+		http.Error(w, "Secret namespace not found", http.StatusNotFound)
+		return
+	}
+	if !h.hasResourcePermission(identity.GetUsername(), "secret", AccessLevelRead, targetPath.Path) {
+		http.Error(w, "Access denied by RBAC policy for secret namespace", http.StatusForbidden)
+		return
+	}
+
 	linkID := uuid.New().String()
 	sharedLink := models.SharedLink{
 		LinkID:    linkID,
@@ -128,7 +144,7 @@ func (h *Handler) AccessSharedLink(w http.ResponseWriter, r *http.Request) {
 	// 	}
 	// }
 
-	h.logAction("", "shared_link_access", &sharedLink.SecretID, map[string]interface{}{
+	h.logAction("shared-link", "shared_link_access", &sharedLink.SecretID, map[string]interface{}{
 		"link": sharedLink,
 	})
 

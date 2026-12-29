@@ -891,7 +891,7 @@ func (s *Service) GenerateCRL(intermediateID string) (string, error) {
 	}
 
 	now := time.Now().UTC()
-	crlNum, _ := randomSerial()
+	crlNum := big.NewInt(now.UnixNano())
 	crlDER, err := x509.CreateRevocationList(rand.Reader, &x509.RevocationList{
 		Number:                    crlNum,
 		ThisUpdate:                now,
@@ -928,10 +928,14 @@ func (s *Service) VerifyClientCertChain(rawCerts [][]byte, extraRoots *x509.Cert
 		return fmt.Errorf("pki: invalid client certificate: %w", err)
 	}
 
-	// Reject revoked certificates immediately
+	// Reject revoked certificates immediately (fail closed on storage errors)
 	serialHex := leaf.SerialNumber.Text(16)
-	if rec, err := s.store.GetCertificate(serialHex); err == nil && rec.Revoked {
+	rec, err := s.store.GetCertificate(serialHex)
+	if err == nil && rec.Revoked {
 		return fmt.Errorf("pki: client certificate %s (%s) has been revoked", leaf.Subject.CommonName, serialHex)
+	}
+	if err != nil && !strings.Contains(strings.ToLower(err.Error()), "not found") && !strings.Contains(strings.ToLower(err.Error()), "no rows") {
+		return fmt.Errorf("pki: unable to verify revocation status: %w", err)
 	}
 
 	roots := x509.NewCertPool()

@@ -230,10 +230,12 @@ func (s *Server) handleConn(conn net.Conn) {
 
 	clientID := conn.RemoteAddr().String()
 	if tlsConn, ok := conn.(*tls.Conn); ok {
+		_ = tlsConn.SetDeadline(time.Now().Add(15 * time.Second))
 		if err := tlsConn.Handshake(); err != nil {
 			s.logger.Warn("KMIP TLS handshake failed", "remote", clientID, "error", err)
 			return
 		}
+		_ = tlsConn.SetDeadline(time.Time{})
 		state := tlsConn.ConnectionState()
 		if len(state.PeerCertificates) > 0 {
 			clientID = state.PeerCertificates[0].Subject.CommonName
@@ -256,6 +258,7 @@ func (s *Server) handleConn(conn net.Conn) {
 			s.logger.Error("KMIP encode response failed", "error", err)
 			return
 		}
+		_ = conn.SetWriteDeadline(time.Now().Add(30 * time.Second))
 		if _, err := conn.Write(wire); err != nil {
 			return
 		}

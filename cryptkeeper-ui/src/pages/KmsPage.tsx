@@ -573,6 +573,16 @@ export const KmsPage: React.FC = () => {
       >
         {selected && (
           <>
+            {error && (
+              <div className="p-3 rounded-xl bg-red-500/10 border border-red-500/30 text-xs text-red-400">
+                {error}
+              </div>
+            )}
+            {notice && (
+              <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-400">
+                {notice}
+              </div>
+            )}
             {/* Lifecycle Actions */}
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap gap-2">
@@ -597,7 +607,14 @@ export const KmsPage: React.FC = () => {
                   </button>
                 )}
                 {selected.state === 'Deactivated' && (
-                  <button onClick={() => handleState(selected, 'Destroyed')} className="px-3 py-1.5 rounded-lg bg-red-500/15 hover:bg-red-500/25 text-red-300 border border-red-500/30 text-xs flex items-center gap-1.5">
+                  <button
+                    onClick={() => {
+                      if (window.confirm(`Permanently destroy key "${selected.name}"? This cannot be undone.`)) {
+                        handleState(selected, 'Destroyed');
+                      }
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-red-500/15 hover:bg-red-500/25 text-red-300 border border-red-500/30 text-xs flex items-center gap-1.5"
+                  >
                     <Trash2 className="w-3.5 h-3.5" /> Destroy Deactivated Key
                   </button>
                 )}

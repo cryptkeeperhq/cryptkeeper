@@ -83,6 +83,20 @@ func (h *Handler) ApproveQuorumRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Atomically claim the pending request across all HA pods to prevent double-execution races
+	claimRes, err := h.DB.Model((*models.QuorumRequest)(nil)).
+		Set("status = ?, approved_by = ?", "executing", approver).
+		Where("id = ? AND status = ?", id, "pending").
+		Update()
+	if err != nil {
+		respondWithError(w, err)
+		return
+	}
+	if claimRes.RowsAffected() == 0 {
+		http.Error(w, "quorum request was already claimed or resolved", http.StatusConflict)
+		return
+	}
+
 	var execErr error
 	var note string
 	switch req.Action {
@@ -105,11 +119,13 @@ func (h *Handler) ApproveQuorumRequest(w http.ResponseWriter, r *http.Request) {
 			note = fmt.Sprintf("Certificate %q revoked via dual-control approval", c.CommonName)
 		}
 	default:
+		_, _ = h.DB.Model((*models.QuorumRequest)(nil)).Set("status = ?, approved_by = ''", "pending").Where("id = ?", id).Update()
 		http.Error(w, "unsupported quorum action: "+req.Action, http.StatusBadRequest)
 		return
 	}
 
 	if execErr != nil {
+		_, _ = h.DB.Model((*models.QuorumRequest)(nil)).Set("status = ?, approved_by = ''", "pending").Where("id = ?", id).Update()
 		http.Error(w, "quorum execution failed: "+execErr.Error(), http.StatusBadRequest)
 		return
 	}

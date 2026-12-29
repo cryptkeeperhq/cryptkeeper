@@ -24,6 +24,58 @@ export const SecretsPage: React.FC = () => {
   const [nsTab, setNsTab] = useState<'secrets' | 'sync'>('secrets');
   const [secrets, setSecrets] = useState<SecretItem[]>([]);
   const [revealed, setRevealed] = useState<Record<string, boolean>>({});
+  const [decryptedValues, setDecryptedValues] = useState<Record<string, string>>({});
+
+  const fetchDecryptedValue = async (s: SecretItem): Promise<string> => {
+    if (decryptedValues[s.id] !== undefined) return decryptedValues[s.id];
+    if (!selectedPath) return '';
+    const detail = await api.get<SecretItem>(
+      `/secrets/version?path=${encodeURIComponent(selectedPath.path)}&key=${encodeURIComponent(s.key)}&version=${s.version}`
+    );
+    const val = detail?.value ?? '';
+    setDecryptedValues((prev) => ({ ...prev, [s.id]: val }));
+    return val;
+  };
+
+  const handleToggleReveal = async (s: SecretItem) => {
+    if (revealed[s.id]) {
+      setRevealed((r) => ({ ...r, [s.id]: false }));
+      return;
+    }
+    setError('');
+    try {
+      await fetchDecryptedValue(s);
+      setRevealed((r) => ({ ...r, [s.id]: true }));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : `Failed to decrypt "${s.key}"`);
+    }
+  };
+
+  const handleCopySecret = async (s: SecretItem) => {
+    setError('');
+    try {
+      const val = await fetchDecryptedValue(s);
+      await navigator.clipboard.writeText(val);
+      setNotice(`Copied decrypted "${s.key}" value`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : `Failed to copy "${s.key}"`);
+    }
+  };
+
+  const handleDeleteSecret = async (s: SecretItem) => {
+    if (!selectedPath) return;
+    if (!window.confirm(`Delete secret "${s.key}" (v${s.version}) from ${selectedPath.path}?`)) return;
+    setError('');
+    try {
+      await api.del(
+        `/secrets/delete?path=${encodeURIComponent(selectedPath.path)}&key=${encodeURIComponent(s.key)}&version=${s.version}`
+      );
+      setNotice(`Deleted secret "${s.key}"`);
+      await loadSecrets(selectedPath);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : `Failed to delete "${s.key}"`);
+    }
+  };
   const [nsSearch, setNsSearch] = useState('');
   const [secretSearch, setSecretSearch] = useState('');
   const [secretPage, setSecretPage] = useState(1);
@@ -134,6 +186,10 @@ export const SecretsPage: React.FC = () => {
       const cfg: Record<string, string> =
         syncPlatform === 'webhook'
           ? { url: syncEndpoint }
+          : syncPlatform === 'aws'
+          ? { region: syncEndpoint || 'us-east-1', access_key_id: syncMount, secret_access_key: syncToken }
+          : syncPlatform === 'azure'
+          ? { vault_url: syncEndpoint, client_id: syncMount, client_secret: syncToken, tenant_id: syncTarget }
           : {
               address: syncEndpoint,
               token: syncToken,
@@ -171,8 +227,14 @@ export const SecretsPage: React.FC = () => {
   };
 
   const handleDeleteSync = async (id: string) => {
-    await api.del(`/sync/rules/${id}`);
-    await loadSyncRules();
+    setError('');
+    try {
+      await api.del(`/sync/rules/${id}`);
+      setNotice('Deleted sync rule');
+      await loadSyncRules();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to delete sync rule');
+    }
   };
 
   const pathSyncRules = selectedPath
@@ -419,30 +481,36 @@ export const SecretsPage: React.FC = () => {
                           <td className="py-3 px-5 font-medium text-sm text-white">{s.key}</td>
                           <td className="py-3 px-4 text-slate-400">
                             {revealed[s.id] ? (
-                              <code className="text-emerald-400 text-xs">{s.value || '(encrypted)'}</code>
+                              <code className="text-emerald-400 text-xs break-all">
+                                {decryptedValues[s.id] ?? s.value ?? ''}
+                              </code>
                             ) : (
                               '••••••••••••'
                             )}
                           </td>
                           <td className="py-3 px-4 text-slate-400">v{s.version}</td>
                           <td className="py-3 px-5 text-right">
-                            <div className="inline-flex items-center gap-2">
+                            <div className="inline-flex items-center gap-1.5">
                               <button
-                                onClick={() => setRevealed((r) => ({ ...r, [s.id]: !r[s.id] }))}
-                                title={revealed[s.id] ? 'Hide value' : 'Reveal value'}
+                                onClick={() => handleToggleReveal(s)}
+                                title={revealed[s.id] ? 'Hide value' : 'Reveal decrypted value'}
                                 className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800"
                               >
                                 {revealed[s.id] ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
                               </button>
                               <button
-                                onClick={() => {
-                                  navigator.clipboard.writeText(s.value || '');
-                                  setNotice(`Copied "${s.key}" value`);
-                                }}
-                                title="Copy value"
+                                onClick={() => handleCopySecret(s)}
+                                title="Copy decrypted value"
                                 className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800"
                               >
                                 <Copy className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                onClick={() => handleDeleteSecret(s)}
+                                title="Delete secret"
+                                className="p-1.5 rounded-lg text-slate-400 hover:text-red-400 hover:bg-slate-800"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
                               </button>
                             </div>
                           </td>
@@ -487,6 +555,21 @@ export const SecretsPage: React.FC = () => {
                         <option value="1">KV v1 (/v1/mount/...)</option>
                       </select>
                       <input placeholder={`Target Prefix (${selectedPath.path})`} value={syncTarget} onChange={(e) => setSyncTarget(e.target.value)} className="px-3 py-2 bg-slate-900 border border-slate-800 rounded-lg text-xs font-mono text-white" />
+                    </div>
+                  )}
+
+                  {syncPlatform === 'aws' && (
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      <input required placeholder="AWS Access Key ID" value={syncMount} onChange={(e) => setSyncMount(e.target.value)} className="px-3 py-2 bg-slate-900 border border-slate-800 rounded-lg text-xs font-mono text-white" />
+                      <input required type="password" placeholder="AWS Secret Access Key" value={syncToken} onChange={(e) => setSyncToken(e.target.value)} className="px-3 py-2 bg-slate-900 border border-slate-800 rounded-lg text-xs font-mono text-white" />
+                    </div>
+                  )}
+
+                  {syncPlatform === 'azure' && (
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                      <input required placeholder="Azure Tenant ID" value={syncTarget} onChange={(e) => setSyncTarget(e.target.value)} className="px-3 py-2 bg-slate-900 border border-slate-800 rounded-lg text-xs font-mono text-white" />
+                      <input required placeholder="Azure Client ID" value={syncMount} onChange={(e) => setSyncMount(e.target.value)} className="px-3 py-2 bg-slate-900 border border-slate-800 rounded-lg text-xs font-mono text-white" />
+                      <input required type="password" placeholder="Azure Client Secret" value={syncToken} onChange={(e) => setSyncToken(e.target.value)} className="px-3 py-2 bg-slate-900 border border-slate-800 rounded-lg text-xs font-mono text-white" />
                     </div>
                   )}
 

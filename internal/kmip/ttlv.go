@@ -273,8 +273,17 @@ func writePaddedBytes(buf *bytes.Buffer, raw []byte) {
 	}
 }
 
-// Decode reads a single TTLV Item (including nested Structures) from r.
+const maxTTLVDepth = 32
+
+// Decode reads a single TTLV Item (including nested Structures, capped at maxTTLVDepth) from r.
 func Decode(r io.Reader) (Item, error) {
+	return decodeDepth(r, 0)
+}
+
+func decodeDepth(r io.Reader, depth int) (Item, error) {
+	if depth > maxTTLVDepth {
+		return Item{}, errors.New("kmip: TTLV nesting depth exceeds limit")
+	}
 	var hdr [8]byte
 	if _, err := io.ReadFull(r, hdr[:]); err != nil {
 		return Item{}, err
@@ -298,7 +307,7 @@ func Decode(r io.Reader) (Item, error) {
 		}
 		cr := bytes.NewReader(payload)
 		for cr.Len() > 0 {
-			child, err := Decode(cr)
+			child, err := decodeDepth(cr, depth+1)
 			if err != nil {
 				return Item{}, err
 			}

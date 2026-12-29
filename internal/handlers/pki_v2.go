@@ -175,14 +175,14 @@ func (h *Handler) ACMEDirectory(w http.ResponseWriter, r *http.Request) {
 	if r.TLS == nil {
 		scheme = "http"
 	}
-	base := scheme + "://" + r.Host + "/acme"
+	base := scheme + "://" + r.Host + "/api/acme"
 	respondWithJSON(w, map[string]interface{}{
 		"newNonce":   base + "/new-nonce",
 		"newAccount": base + "/new-account",
 		"newOrder":   base + "/new-order",
 		"meta": map[string]interface{}{
 			"website":                 "https://github.com/cryptkeeperhq/cryptkeeper",
-			"externalAccountRequired": false,
+			"externalAccountRequired": true,
 		},
 	})
 }

@@ -99,6 +99,12 @@ func (h *Handler) DeleteBackend(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, _ = h.DB.Model((*models.KeyBackendRecord)(nil)).Where("id = ?", id).Delete()
+	if h.Cluster != nil {
+		_ = h.Cluster.Broadcast(cluster.Event{Type: "backend_deleted", Resource: id})
+	}
+	if h.WAL != nil {
+		_, _ = h.WAL.Append("BACKEND_DELETE", "backend/"+id, actorFromRequest(r), nil)
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 

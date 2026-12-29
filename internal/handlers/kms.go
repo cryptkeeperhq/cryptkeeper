@@ -6,9 +6,11 @@ import (
 	"errors"
 	"net/http"
 
+	"github.com/cryptkeeperhq/cryptkeeper/internal/cluster"
 	"github.com/cryptkeeperhq/cryptkeeper/internal/kms"
 	"github.com/cryptkeeperhq/cryptkeeper/internal/models"
 	"github.com/cryptkeeperhq/cryptkeeper/internal/utils"
+	"github.com/go-pg/pg/v10"
 	"github.com/gorilla/mux"
 )
 
@@ -171,7 +173,16 @@ func (h *Handler) SetKMSRotationPolicy(w http.ResponseWriter, r *http.Request) {
 	respondWithJSON(w, key)
 }
 
+func (h *Handler) ensureClusterSettingsTable() {
+	_, _ = h.DB.Exec(`CREATE TABLE IF NOT EXISTS cluster_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)`)
+}
+
 func (h *Handler) GetAlertConfig(w http.ResponseWriter, r *http.Request) {
+	h.ensureClusterSettingsTable()
+	var val string
+	if _, err := h.DB.QueryOne(pg.Scan(&val), `SELECT value FROM cluster_settings WHERE key = 'alert_webhook_url'`); err == nil {
+		kms.GlobalAlertManager.SetWebhookURL(val)
+	}
 	respondWithJSON(w, map[string]string{
 		"webhook_url": kms.GlobalAlertManager.GetWebhookURL(),
 	})
@@ -184,7 +195,18 @@ func (h *Handler) SetAlertConfig(w http.ResponseWriter, r *http.Request) {
 	if err := decodeJSONBody(w, r, &body); err != nil {
 		return
 	}
+	h.ensureClusterSettingsTable()
+	_, _ = h.DB.Exec(`
+		INSERT INTO cluster_settings (key, value) VALUES ('alert_webhook_url', ?)
+		ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value
+	`, body.WebhookURL)
 	kms.GlobalAlertManager.SetWebhookURL(body.WebhookURL)
+	if h.Cluster != nil {
+		_ = h.Cluster.Broadcast(cluster.Event{Type: "alert_webhook_updated", Resource: body.WebhookURL})
+	}
+	if h.WAL != nil {
+		_, _ = h.WAL.Append("ALERT_WEBHOOK_UPDATE", "system/alerts", actorFromRequest(r), nil)
+	}
 	respondWithJSON(w, map[string]string{
 		"webhook_url": kms.GlobalAlertManager.GetWebhookURL(),
 	})

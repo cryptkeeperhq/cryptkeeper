@@ -161,9 +161,14 @@ func LoadConfig() (*Config, error) {
 	return &cfg, nil
 }
 
+// IsProduction reports whether the server is configured to run in production mode.
+func (c *Config) IsProduction() bool {
+	return strings.EqualFold(c.Env, "production") || strings.EqualFold(c.Env, "prod")
+}
+
 // ValidateProductionSecrets refuses to boot in production mode if default or weak secrets are configured.
 func ValidateProductionSecrets(cfg *Config) error {
-	isProd := strings.EqualFold(cfg.Env, "production") || strings.EqualFold(cfg.Env, "prod")
+	isProd := cfg.IsProduction()
 
 	insecureJWTs := map[string]bool{
 		"":                                             true,

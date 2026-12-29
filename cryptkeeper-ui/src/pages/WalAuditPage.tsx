@@ -35,10 +35,11 @@ export const WalAuditPage: React.FC = () => {
   const load = async () => {
     const [w, a] = await Promise.all([
       api.get<WALStatus>('/wal/status').catch(() => null),
-      api.get<AuditLogItem[]>('/audit-logs').catch(() => []),
+      api.get<AuditLogItem[] | { logs?: AuditLogItem[] }>('/audit-logs').catch(() => []),
     ]);
     setWal(w);
-    setAudits(Array.isArray(a) ? a : []);
+    const list = Array.isArray(a) ? a : Array.isArray(a?.logs) ? a.logs : [];
+    setAudits(list);
   };
 
   useEffect(() => {
@@ -50,6 +51,16 @@ export const WalAuditPage: React.FC = () => {
     try {
       const res = await api.post<WALVerifyResult>('/wal/verify');
       setVerify(res);
+    } catch (err) {
+      setVerify({
+        valid: false,
+        records_checked: 0,
+        segments: 0,
+        last_lsn: 0,
+        last_hash: '',
+        error: err instanceof Error ? err.message : 'WAL verification request failed',
+        verified_at: new Date().toISOString(),
+      });
     } finally {
       setVerifying(false);
     }

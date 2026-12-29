@@ -99,8 +99,13 @@ func (c *agentClient) syncNamespaces(namespaces []string, outDir string) error {
 				log.Printf("[agent] warn: fetch %s/%s: %v", ns, item.Key, err)
 				continue
 			}
-			safeName := strings.ReplaceAll(strings.Trim(ns, "/")+"_"+detail.Key, "/", "_")
-			if err := atomicWriteFile(filepath.Join(outDir, detail.Key), []byte(detail.Value), 0600); err != nil {
+			safeKey := filepath.Base(strings.ReplaceAll(detail.Key, "\\", "/"))
+			if safeKey == "." || safeKey == ".." || safeKey == "" {
+				log.Printf("[agent] warn: skipping unsafe secret key %q", detail.Key)
+				continue
+			}
+			safeName := strings.ReplaceAll(strings.Trim(ns, "/")+"_"+safeKey, "/", "_")
+			if err := atomicWriteFile(filepath.Join(outDir, safeKey), []byte(detail.Value), 0600); err != nil {
 				return err
 			}
 			allSecrets[ns+"/"+detail.Key] = detail.Value

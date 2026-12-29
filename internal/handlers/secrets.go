@@ -572,10 +572,9 @@ func (h *Handler) GetSecretVersion(w http.ResponseWriter, r *http.Request) {
 	plaintextValue, err := h.getSecretValue(&secret)
 	if err != nil {
 		h.Config.Logger.Error("failed to get plaintextValue", "error", err.Error())
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		http.Error(w, "Failed to decrypt secret", http.StatusInternalServerError)
 		return
 	}
-	fmt.Println(plaintextValue)
 
 	// if utils.MD5Checksum([]byte(plaintextValue)) != secret.Checksum {
 	// 	http.Error(w, "invalid checksum for plain value", http.StatusInternalServerError)

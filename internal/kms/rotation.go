@@ -52,13 +52,17 @@ func (s *Service) SetRotationPolicy(idOrName string, intervalDays int, actor str
 	}
 	key.UpdatedAt = now
 
+	st := s.store
+	if key.BackendID == "memory" && s.memStore != nil {
+		st = s.memStore
+	}
+	if err := st.UpdateKey(key); err != nil {
+		return nil, err
+	}
 	if s.wal != nil {
 		_, _ = s.wal.Append("KEY_ROTATION_POLICY", "kms/"+key.Name, actor, map[string]interface{}{
 			"key_id": key.ID, "interval_days": key.RotationIntervalDays, "next_rotation_at": key.NextRotationAt,
 		})
-	}
-	if err := s.store.UpdateKey(key); err != nil {
-		return nil, err
 	}
 	return key, nil
 }
@@ -135,7 +139,11 @@ func (s *Service) RunScheduledRotations() int {
 		}
 		next := now.AddDate(0, 0, updated.RotationIntervalDays)
 		updated.NextRotationAt = &next
-		_ = s.store.UpdateKey(updated)
+		st := s.store
+		if updated.BackendID == "memory" && s.memStore != nil {
+			st = s.memStore
+		}
+		_ = st.UpdateKey(updated)
 		rotatedCount++
 		GlobalAlertManager.SendAlert("KEY_AUTO_ROTATED", fmt.Sprintf("Key %q rotated to v%d", updated.Name, updated.CurrentVersion), map[string]interface{}{
 			"key_id": updated.ID, "name": updated.Name, "version": updated.CurrentVersion, "next_rotation_at": next,

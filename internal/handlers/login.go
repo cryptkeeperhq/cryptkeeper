@@ -24,10 +24,17 @@ func (h *Handler) RegisterUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// In production mode, disable public self-registration once an initial user exists.
+	existingUsers, _ := h.DB.Model((*models.User)(nil)).Count()
+	if h.Config.IsProduction() && existingUsers > 0 {
+		http.Error(w, "Self-registration is disabled in production; contact an administrator", http.StatusForbidden)
+		return
+	}
+
 	user.ID = uuid.New().String()
 	hashedPassword, err := bcrypt.GenerateFromPassword([]byte(user.Password), bcrypt.DefaultCost)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		http.Error(w, "Failed to hash password", http.StatusInternalServerError)
 		return
 	}
 	user.Password = string(hashedPassword)
@@ -35,8 +42,22 @@ func (h *Handler) RegisterUser(w http.ResponseWriter, r *http.Request) {
 
 	_, err = h.DB.Model(&user).Insert()
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		http.Error(w, "Failed to create user", http.StatusInternalServerError)
 		return
+	}
+
+	// Bootstrap: if this is the very first user, grant them the admin role binding.
+	if existingUsers == 0 {
+		_, _ = h.DB.Model(&models.RoleBinding{
+			ID:               uuid.New().String(),
+			PrincipalType:    "user",
+			PrincipalID:      user.Username,
+			Role:             models.RoleAdmin,
+			ResourceType:     "*",
+			ResourcePatterns: []string{"*"},
+			CreatedBy:        "system",
+			CreatedAt:        time.Now().UTC(),
+		}).Insert()
 	}
 
 	w.Header().Set("Content-Type", "application/json")
@@ -58,13 +79,13 @@ func (h *Handler) AuthenticateUser(w http.ResponseWriter, r *http.Request) {
 	var user models.User
 	err := h.DB.Model(&user).Where("username = ?", creds.Username).Select()
 	if err != nil {
-		http.Error(w, "Invalid username", http.StatusUnauthorized)
+		http.Error(w, "Invalid credentials", http.StatusUnauthorized)
 		return
 	}
 
 	err = bcrypt.CompareHashAndPassword([]byte(user.Password), []byte(creds.Password))
 	if err != nil {
-		http.Error(w, "Invalid password", http.StatusUnauthorized)
+		http.Error(w, "Invalid credentials", http.StatusUnauthorized)
 		return
 	}
 

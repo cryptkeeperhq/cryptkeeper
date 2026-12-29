@@ -757,20 +757,22 @@ export const PkiPage: React.FC = () => {
             )}
 
             <div className="flex flex-wrap gap-2">
-              <button
-                onClick={async () => {
-                  setError('');
-                  try {
-                    const res = await api.post<{ pqc_valid: boolean; detail: string }>(`/pki/v2/certificates/${selectedCert.id}/verify-pqc`);
-                    setPqcVerifyMsg(res.detail);
-                  } catch (err) {
-                    setError(err instanceof Error ? err.message : 'PQC verify failed');
-                  }
-                }}
-                className="px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-medium text-white"
-              >
-                Verify PQC Signature
-              </button>
+              {selectedCert.algorithm.includes('ML-DSA') && (
+                <button
+                  onClick={async () => {
+                    setError('');
+                    try {
+                      const res = await api.post<{ pqc_valid: boolean; detail: string }>(`/pki/v2/certificates/${selectedCert.id}/verify-pqc`);
+                      setPqcVerifyMsg(res.pqc_valid ? `VALID:${res.detail}` : `INVALID:${res.detail}`);
+                    } catch (err) {
+                      setPqcVerifyMsg(`INVALID:${err instanceof Error ? err.message : 'PQC verify failed'}`);
+                    }
+                  }}
+                  className="px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-medium text-white"
+                >
+                  Verify PQC Signature
+                </button>
+              )}
               <button
                 onClick={() => copyText(selectedCert.certificate_pem, 'Certificate PEM')}
                 className="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-white flex items-center gap-1.5"
@@ -791,8 +793,14 @@ export const PkiPage: React.FC = () => {
             </div>
 
             {pqcVerifyMsg && (
-              <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-300">
-                {pqcVerifyMsg}
+              <div
+                className={`p-3 rounded-xl border text-xs ${
+                  pqcVerifyMsg.startsWith('INVALID:')
+                    ? 'bg-red-500/10 border-red-500/30 text-red-400'
+                    : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                }`}
+              >
+                {pqcVerifyMsg.replace(/^(VALID|INVALID):/, '')}
               </div>
             )}
 

@@ -831,7 +831,7 @@ func (s *Service) RehydrateText(keyID, text string) (string, error) {
 func extractCore(input, alphabet string) (string, []int) {
 	var core strings.Builder
 	var positions []int
-	for i, r := range input {
+	for i, r := range []rune(input) {
 		if strings.ContainsRune(alphabet, r) {
 			core.WriteRune(r)
 			positions = append(positions, i)
