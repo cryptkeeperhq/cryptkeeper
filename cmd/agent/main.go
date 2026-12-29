@@ -127,7 +127,7 @@ func (c *agentClient) enrollACMECert(domains []string, pqcHybrid bool, certsDir 
 			ID string `json:"id"`
 		} `json:"order"`
 	}
-	if err := c.doJSON(http.MethodPost, "/acme/new-order", map[string]interface{}{
+	if err := c.doJSON(http.MethodPost, "/api/acme/new-order", map[string]interface{}{
 		"domains": domains,
 	}, &orderResp); err != nil {
 		return fmt.Errorf("acme new-order: %w", err)
@@ -142,7 +142,7 @@ func (c *agentClient) enrollACMECert(domains []string, pqcHybrid bool, certsDir 
 			CAChainPEM    string `json:"ca_chain_pem"`
 		} `json:"bundle"`
 	}
-	if err := c.doJSON(http.MethodPost, "/acme/finalize/"+orderResp.Order.ID, map[string]interface{}{
+	if err := c.doJSON(http.MethodPost, "/api/acme/finalize/"+orderResp.Order.ID, map[string]interface{}{
 		"pqc_hybrid": pqcHybrid,
 	}, &finResp); err != nil {
 		return fmt.Errorf("acme finalize: %w", err)
