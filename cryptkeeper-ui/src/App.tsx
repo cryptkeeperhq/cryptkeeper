@@ -73,12 +73,18 @@ export default function App() {
   const [authed, setAuthed] = useState<boolean>(!!getToken());
   const [username, setUsername] = useState<string>(getUsername());
   const [tab, setTabState] = useState<string>(getTabFromHash);
-  const [guideOpen, setGuideOpen] = useState<boolean>(true);
+  const [guideOpen, setGuideOpen] = useState<boolean>(() => {
+    return localStorage.getItem('ck_guide_open') === 'true';
+  });
   const [paletteOpen, setPaletteOpen] = useState<boolean>(false);
   const [theme, setTheme] = useState<'dark' | 'light'>(() => {
     const saved = localStorage.getItem('ck_theme');
     return saved === 'light' ? 'light' : 'dark';
   });
+
+  useEffect(() => {
+    localStorage.setItem('ck_guide_open', String(guideOpen));
+  }, [guideOpen]);
 
   useEffect(() => {
     const root = document.documentElement;
