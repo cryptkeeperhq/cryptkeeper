@@ -30,10 +30,14 @@ const (
 	TagAttributeValue              uint32 = 0x42000B
 	TagBatchCount                  uint32 = 0x42000D
 	TagBatchItem                   uint32 = 0x42000F
+	TagBlockCipherMode             uint32 = 0x420011
 	TagCommonTemplateAttribute     uint32 = 0x42001F
 	TagCryptographicAlgorithm      uint32 = 0x420028
 	TagCryptographicLength         uint32 = 0x42002A
+	TagCryptographicParameters     uint32 = 0x42002B
 	TagCryptographicUsageMask      uint32 = 0x42002C
+	TagHashingAlgorithm            uint32 = 0x420038
+	TagIVCounterNonce              uint32 = 0x42003D
 	TagKeyBlock                    uint32 = 0x420040
 	TagKeyFormatType               uint32 = 0x420042
 	TagKeyMaterial                 uint32 = 0x420043
@@ -43,6 +47,7 @@ const (
 	TagNameValue                   uint32 = 0x420055
 	TagObjectType                  uint32 = 0x420057
 	TagOperation                   uint32 = 0x42005C
+	TagPaddingMethod               uint32 = 0x42005F
 	TagPrivateKey                  uint32 = 0x420064
 	TagPrivateKeyTemplateAttribute uint32 = 0x420065
 	TagProtocolVersion             uint32 = 0x420069
@@ -70,13 +75,18 @@ const (
 	TagTimeStamp                   uint32 = 0x420092
 	TagUniqueIdentifier            uint32 = 0x420094
 	TagValidityIndicator           uint32 = 0x42009B
-	TagData                        uint32 = 0x4200C2
-	TagSignatureData               uint32 = 0x4200C3
-	TagMACData                     uint32 = 0x4200C6
-	TagPrivateKeyUniqueID          uint32 = 0x420066
-	TagVendorIdentification        uint32 = 0x42009D
-	TagServerName                  uint32 = 0x420089
-	TagAttributes                  uint32 = 0x420137 // KMIP 2.0/2.1 Attributes structure
+	TagData                                  uint32 = 0x4200C2
+	TagSignatureData                         uint32 = 0x4200C3
+	TagDigestedData                          uint32 = 0x4200C5
+	TagMACData                               uint32 = 0x4200C6
+	TagPrivateKeyUniqueID                    uint32 = 0x420066
+	TagVendorIdentification                  uint32 = 0x42009D
+	TagServerName                            uint32 = 0x420089
+	TagSaltLength                            uint32 = 0x42012D
+	TagAuthenticatedEncryptionAdditionalData uint32 = 0x420131
+	TagAuthenticatedEncryptionTag            uint32 = 0x420132
+	TagTagLength                             uint32 = 0x420133
+	TagAttributes                            uint32 = 0x420137 // KMIP 2.0/2.1 Attributes structure
 	TagAlgorithmName               uint32 = 0x420140 // Legacy input alias
 	TagVendorAlgorithmName         uint32 = 0x540140 // OASIS §9.1.3.1 vendor extension range (0x540000-0x54FFFF)
 )
@@ -106,8 +116,31 @@ const (
 // KMIP Key Format Types (Section 9.1.3.2.3)
 const (
 	KeyFormatRaw   uint32 = 0x00000001
+	KeyFormatX509  uint32 = 0x00000002
 	KeyFormatPKCS1 uint32 = 0x00000003
 	KeyFormatPKCS8 uint32 = 0x00000004
+)
+
+// KMIP Block Cipher Modes (Section 9.1.3.2.14)
+const (
+	BlockCipherModeCBC uint32 = 0x00000001
+	BlockCipherModeGCM uint32 = 0x0000000E
+)
+
+// KMIP Padding Methods (Section 9.1.3.2.15)
+const (
+	PaddingMethodNone     uint32 = 0x00000001
+	PaddingMethodOAEP     uint32 = 0x00000002
+	PaddingMethodPKCS5    uint32 = 0x00000003
+	PaddingMethodPSS      uint32 = 0x00000008
+	PaddingMethodPKCS1v15 uint32 = 0x0000000A
+)
+
+// KMIP Hashing Algorithms (Section 9.1.3.2.16)
+const (
+	HashAlgSHA256 uint32 = 0x00000004
+	HashAlgSHA384 uint32 = 0x00000005
+	HashAlgSHA512 uint32 = 0x00000006
 )
 
 // KMIP Query Functions (Section 9.1.3.2.24)

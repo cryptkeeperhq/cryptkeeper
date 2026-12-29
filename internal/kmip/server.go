@@ -1,6 +1,7 @@
 package kmip
 
 import (
+	"crypto/ed25519"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
@@ -665,6 +666,38 @@ func (s *Server) dispatchOp(clientID string, op uint32, payload Item) Item {
 		if !ok {
 			return errBatchItem(op, ReasonInvalidMessage, "missing UniqueIdentifier")
 		}
+		// If caller explicitly requests X.509 SubjectPublicKeyInfo, return only the public key
+		// without ever unwrapping private key material (used by PKCS#11 / OpenSSL pkcs11-provider).
+		if kft, ok := payload.Find(TagKeyFormatType); ok && kft.EnumVal == KeyFormatX509 {
+			pubKey, key, err := s.kms.GetPublicKey(uid.StrVal)
+			if err != nil {
+				s.recordOp(clientID, "Get", uid.StrVal, "Failed")
+				return errBatchItem(op, ReasonItemNotFound, err.Error())
+			}
+			if len(pubKey) == 0 {
+				s.recordOp(clientID, "Get", key.ID, "Failed")
+				return errBatchItem(op, ReasonOperationNotSupported, "key has no public key material")
+			}
+			spki := pubKey
+			if key.Algorithm == kms.AlgEd25519 && len(pubKey) == ed25519.PublicKeySize {
+				if der, err := x509.MarshalPKIXPublicKey(ed25519.PublicKey(pubKey)); err == nil {
+					spki = der
+				}
+			}
+			algEnum, bitLen := kmsAlgToKMIP(key.Algorithm)
+			keyBlockChildren := []Item{
+				Enum(TagKeyFormatType, KeyFormatX509),
+				Struct(TagKeyValue, Bytes(TagKeyMaterial, spki)),
+				Enum(TagCryptographicAlgorithm, algEnum),
+				Int(TagCryptographicLength, bitLen),
+			}
+			s.recordOp(clientID, "Get", key.ID, "Success")
+			return okBatchItem(op,
+				Enum(TagObjectType, ObjPublicKey),
+				Text(TagUniqueIdentifier, key.ID),
+				Struct(TagPublicKey, Struct(TagKeyBlock, keyBlockChildren...)),
+			)
+		}
 		mat, _, key, err := s.kms.ExportRawMaterial(uid.StrVal)
 		if err != nil {
 			s.recordOp(clientID, "Get", uid.StrVal, "Failed")
@@ -816,6 +849,26 @@ func (s *Server) dispatchOp(clientID string, op uint32, payload Item) Item {
 		if !ok || !ok2 {
 			return errBatchItem(op, ReasonInvalidMessage, "UniqueIdentifier and Data are required")
 		}
+		if cp, hasParams := payload.Find(TagCryptographicParameters); hasParams {
+			params := parseCipherParams(*cp, payload)
+			ct, iv, tag, _, err := s.kms.EncryptRaw(uid.StrVal, data.BytesVal, params)
+			if err != nil {
+				s.recordOp(clientID, "Encrypt", uid.StrVal, "Failed")
+				return errBatchItem(op, ReasonGeneralFailure, err.Error())
+			}
+			s.recordOp(clientID, "Encrypt", uid.StrVal, "Success")
+			out := []Item{
+				Text(TagUniqueIdentifier, uid.StrVal),
+				Bytes(TagData, ct),
+			}
+			if len(iv) > 0 {
+				out = append(out, Bytes(TagIVCounterNonce, iv))
+			}
+			if len(tag) > 0 {
+				out = append(out, Bytes(TagAuthenticatedEncryptionTag, tag))
+			}
+			return okBatchItem(op, out...)
+		}
 		ct, _, err := s.kms.Encrypt(uid.StrVal, data.BytesVal, nil)
 		if err != nil {
 			s.recordOp(clientID, "Encrypt", uid.StrVal, "Failed")
@@ -833,6 +886,26 @@ func (s *Server) dispatchOp(clientID string, op uint32, payload Item) Item {
 		if !ok || !ok2 {
 			return errBatchItem(op, ReasonInvalidMessage, "UniqueIdentifier and Data are required")
 		}
+		if cp, hasParams := payload.Find(TagCryptographicParameters); hasParams {
+			params := parseCipherParams(*cp, payload)
+			var iv, tag []byte
+			if ivItem, ok := payload.Find(TagIVCounterNonce); ok {
+				iv = ivItem.BytesVal
+			}
+			if tagItem, ok := payload.Find(TagAuthenticatedEncryptionTag); ok {
+				tag = tagItem.BytesVal
+			}
+			pt, err := s.kms.DecryptRaw(uid.StrVal, data.BytesVal, iv, tag, params)
+			if err != nil {
+				s.recordOp(clientID, "Decrypt", uid.StrVal, "Failed")
+				return errBatchItem(op, ReasonGeneralFailure, err.Error())
+			}
+			s.recordOp(clientID, "Decrypt", uid.StrVal, "Success")
+			return okBatchItem(op,
+				Text(TagUniqueIdentifier, uid.StrVal),
+				Bytes(TagData, pt),
+			)
+		}
 		pt, err := s.kms.Decrypt(uid.StrVal, string(data.BytesVal), nil)
 		if err != nil {
 			s.recordOp(clientID, "Decrypt", uid.StrVal, "Failed")
@@ -846,11 +919,29 @@ func (s *Server) dispatchOp(clientID string, op uint32, payload Item) Item {
 
 	case OpSign, OpMAC:
 		uid, ok := payload.Find(TagUniqueIdentifier)
-		data, ok2 := payload.Find(TagData)
-		if !ok || !ok2 {
-			return errBatchItem(op, ReasonInvalidMessage, "UniqueIdentifier and Data are required")
+		dataItem, hasData := payload.Find(TagData)
+		digestedItem, hasDigested := payload.Find(TagDigestedData)
+		if !ok || (!hasData && !hasDigested) {
+			return errBatchItem(op, ReasonInvalidMessage, "UniqueIdentifier and Data (or DigestedData) are required")
 		}
-		sig, _, err := s.kms.Sign(uid.StrVal, data.BytesVal)
+		var sig []byte
+		var err error
+		if cp, hasParams := payload.Find(TagCryptographicParameters); hasParams || hasDigested {
+			var sp kms.SignParams
+			if hasParams {
+				sp = parseSignParams(*cp)
+			}
+			input := []byte(nil)
+			if hasDigested {
+				sp.PreHashed = true
+				input = digestedItem.BytesVal
+			} else {
+				input = dataItem.BytesVal
+			}
+			sig, _, err = s.kms.SignWithParams(uid.StrVal, input, sp)
+		} else {
+			sig, _, err = s.kms.Sign(uid.StrVal, dataItem.BytesVal)
+		}
 		if err != nil {
 			s.recordOp(clientID, "Sign", uid.StrVal, "Failed")
 			return errBatchItem(op, ReasonGeneralFailure, err.Error())
@@ -869,12 +960,30 @@ func (s *Server) dispatchOp(clientID string, op uint32, payload Item) Item {
 
 	case OpSignatureVerify:
 		uid, ok := payload.Find(TagUniqueIdentifier)
-		data, ok2 := payload.Find(TagData)
+		dataItem, hasData := payload.Find(TagData)
+		digestedItem, hasDigested := payload.Find(TagDigestedData)
 		sig, ok3 := payload.Find(TagSignatureData)
-		if !ok || !ok2 || !ok3 {
-			return errBatchItem(op, ReasonInvalidMessage, "UniqueIdentifier, Data, and SignatureData are required")
+		if !ok || (!hasData && !hasDigested) || !ok3 {
+			return errBatchItem(op, ReasonInvalidMessage, "UniqueIdentifier, Data (or DigestedData), and SignatureData are required")
 		}
-		valid, err := s.kms.Verify(uid.StrVal, data.BytesVal, sig.BytesVal, 0)
+		var valid bool
+		var err error
+		if cp, hasParams := payload.Find(TagCryptographicParameters); hasParams || hasDigested {
+			var sp kms.SignParams
+			if hasParams {
+				sp = parseSignParams(*cp)
+			}
+			input := []byte(nil)
+			if hasDigested {
+				sp.PreHashed = true
+				input = digestedItem.BytesVal
+			} else {
+				input = dataItem.BytesVal
+			}
+			valid, err = s.kms.VerifyWithParams(uid.StrVal, input, sig.BytesVal, 0, sp)
+		} else {
+			valid, err = s.kms.Verify(uid.StrVal, dataItem.BytesVal, sig.BytesVal, 0)
+		}
 		if err != nil {
 			s.recordOp(clientID, "SignatureVerify", uid.StrVal, "Failed")
 			return errBatchItem(op, ReasonGeneralFailure, err.Error())
@@ -894,4 +1003,74 @@ func (s *Server) dispatchOp(clientID string, op uint32, payload Item) Item {
 		s.recordOp(clientID, fmt.Sprintf("0x%02x", op), "", "Unsupported")
 		return errBatchItem(op, ReasonOperationNotSupported, fmt.Sprintf("unsupported KMIP operation 0x%02x", op))
 	}
+}
+
+func kmipHashToName(e uint32) string {
+	switch e {
+	case HashAlgSHA256:
+		return "SHA-256"
+	case HashAlgSHA384:
+		return "SHA-384"
+	case HashAlgSHA512:
+		return "SHA-512"
+	default:
+		return ""
+	}
+}
+
+func parseSignParams(cp Item) kms.SignParams {
+	var p kms.SignParams
+	if h, ok := cp.Find(TagHashingAlgorithm); ok {
+		p.Hash = kmipHashToName(h.EnumVal)
+	}
+	if pad, ok := cp.Find(TagPaddingMethod); ok {
+		switch pad.EnumVal {
+		case PaddingMethodPKCS1v15:
+			p.Padding = "PKCS1v15"
+		case PaddingMethodPSS:
+			p.Padding = "PSS"
+		case PaddingMethodNone:
+			p.Padding = "NONE"
+		}
+	}
+	if sl, ok := cp.Find(TagSaltLength); ok && sl.IntVal > 0 {
+		p.SaltLength = int(sl.IntVal)
+	}
+	return p
+}
+
+func parseCipherParams(cp Item, payload Item) kms.CipherParams {
+	var p kms.CipherParams
+	if m, ok := cp.Find(TagBlockCipherMode); ok {
+		switch m.EnumVal {
+		case BlockCipherModeGCM:
+			p.Mode = "GCM"
+		case BlockCipherModeCBC:
+			p.Mode = "CBC"
+		}
+	}
+	if pad, ok := cp.Find(TagPaddingMethod); ok {
+		switch pad.EnumVal {
+		case PaddingMethodPKCS5:
+			p.Padding = "PKCS5"
+		case PaddingMethodOAEP:
+			p.Padding = "OAEP"
+			if p.Mode == "" {
+				p.Mode = "OAEP"
+			}
+		}
+	}
+	if h, ok := cp.Find(TagHashingAlgorithm); ok {
+		p.Hash = kmipHashToName(h.EnumVal)
+	}
+	if tl, ok := cp.Find(TagTagLength); ok && tl.IntVal > 0 {
+		p.TagLen = int(tl.IntVal)
+	}
+	if iv, ok := payload.Find(TagIVCounterNonce); ok {
+		p.IV = iv.BytesVal
+	}
+	if aad, ok := payload.Find(TagAuthenticatedEncryptionAdditionalData); ok {
+		p.AAD = aad.BytesVal
+	}
+	return p
 }
