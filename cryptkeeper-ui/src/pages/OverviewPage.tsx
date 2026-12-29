@@ -471,6 +471,97 @@ export const OverviewPage: React.FC<Props> = ({ onNavigate }) => {
           </div>
         </div>
       </div>
+
+      {/* Classic Two-Column Recent Activity Cards (WAL + Managed Keys) */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+        <div className="bg-slate-900/70 border border-slate-800 rounded-2xl p-5">
+          <div className="flex items-center justify-between mb-4">
+            <h3 className="text-sm font-semibold text-white flex items-center gap-2">
+              <ShieldCheck className="w-4 h-4 text-emerald-400" />
+              Recent Write-Ahead Log Entries
+            </h3>
+            <button
+              onClick={() => onNavigate('wal')}
+              className="text-xs text-indigo-400 hover:text-indigo-300 flex items-center gap-1"
+            >
+              Inspect WAL <ArrowUpRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          {!wal?.recent?.length ? (
+            <p className="text-sm text-slate-500 py-8 text-center">
+              No WAL mutations recorded yet.
+            </p>
+          ) : (
+            <div className="space-y-2">
+              {wal.recent.slice(0, 6).map((e) => (
+                <div
+                  key={e.lsn}
+                  onClick={() => onNavigate('wal')}
+                  className="cursor-pointer flex items-center justify-between p-2.5 rounded-lg bg-slate-950/70 border border-slate-800/80 hover:border-slate-700 text-xs transition"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <span className="font-mono px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
+                      #{e.lsn}
+                    </span>
+                    <span className="font-medium text-slate-200">{e.op}</span>
+                    <span className="text-slate-400 font-mono truncate">{e.resource}</span>
+                  </div>
+                  <span className="text-slate-500 font-mono shrink-0 ml-2">{e.hash}</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="bg-slate-900/70 border border-slate-800 rounded-2xl p-5">
+          <div className="flex items-center justify-between mb-4">
+            <h3 className="text-sm font-semibold text-white flex items-center gap-2">
+              <KeyRound className="w-4 h-4 text-indigo-400" />
+              Recent Managed Keys
+            </h3>
+            <button
+              onClick={() => onNavigate('kms')}
+              className="text-xs text-indigo-400 hover:text-indigo-300 flex items-center gap-1"
+            >
+              Open KMS <ArrowUpRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          {keys.length === 0 ? (
+            <div className="text-center py-8">
+              <p className="text-sm text-slate-500 mb-3">No keys created yet.</p>
+              <button
+                onClick={() => onNavigate('kms')}
+                className="px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-medium text-white transition"
+              >
+                Create Your First PQC Key
+              </button>
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {keys.slice(0, 6).map((k) => (
+                <div
+                  key={k.id}
+                  onClick={() => onNavigate('kms')}
+                  className="cursor-pointer flex items-center justify-between p-2.5 rounded-lg bg-slate-950/70 border border-slate-800/80 hover:border-slate-700 text-xs transition"
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="font-medium text-white truncate">{k.name}</span>
+                    {k.is_pqc && (
+                      <span className="px-1.5 py-0.5 rounded bg-purple-500/15 text-purple-300 border border-purple-500/30 text-[10px] font-semibold">
+                        PQC
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span className="font-mono text-slate-400">{k.algorithm}</span>
+                    <span className="text-slate-500">v{k.current_version}</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
     </div>
   );
 };

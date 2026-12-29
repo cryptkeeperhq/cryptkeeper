@@ -23,9 +23,12 @@ html.light .bg-slate-950 {
   color: #0f172a !important;
 }
 
+html.light .bg-slate-950\/90,
+html.light .bg-slate-950\/80,
 html.light .bg-slate-950\/70,
 html.light .bg-slate-950\/60 {
   background-color: #f1f5f9 !important;
+  color: #0f172a !important;
 }
 
 html.light .bg-slate-900,
