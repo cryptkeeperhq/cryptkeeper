@@ -55,11 +55,6 @@ func (h *Handler) CreateKMSKey(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	_ = h.logAction(req.CreatedBy, "kms_create_key", &key.ID, map[string]interface{}{
-		"name":      key.Name,
-		"algorithm": key.Algorithm,
-		"is_pqc":    key.IsPQC,
-	})
 	w.WriteHeader(http.StatusCreated)
 	respondWithJSON(w, key)
 }
@@ -206,10 +201,6 @@ func (h *Handler) RotateKMSKey(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	_ = h.logAction(actor, "kms_rotate_key", &key.ID, map[string]interface{}{
-		"name":    key.Name,
-		"version": key.CurrentVersion,
-	})
 	respondWithJSON(w, key)
 }
 
@@ -230,10 +221,6 @@ func (h *Handler) UpdateKMSKeyState(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	_ = h.logAction(actor, "kms_update_state", &key.ID, map[string]interface{}{
-		"name":  key.Name,
-		"state": string(key.State),
-	})
 	respondWithJSON(w, key)
 }
 
