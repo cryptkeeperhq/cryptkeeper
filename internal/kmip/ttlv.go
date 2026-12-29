@@ -49,7 +49,8 @@ const (
 	TagProtocolVersionMajor        uint32 = 0x42006A
 	TagProtocolVersionMinor        uint32 = 0x42006B
 	TagPublicKey                   uint32 = 0x42006D
-	TagPublicKeyTemplateAttribute  uint32 = 0x42006F
+	TagPublicKeyTemplateAttribute  uint32 = 0x42006E
+	TagPublicKeyUniqueID           uint32 = 0x42006F
 	TagQueryFunction               uint32 = 0x420074
 	TagRequestHeader               uint32 = 0x420077
 	TagRequestMessage              uint32 = 0x420078
@@ -57,9 +58,9 @@ const (
 	TagResponseHeader              uint32 = 0x42007A
 	TagResponseMessage             uint32 = 0x42007B
 	TagResponsePayload             uint32 = 0x42007C
-	TagResultMessage               uint32 = 0x42007E
-	TagResultReason                uint32 = 0x42007F
-	TagResultStatus                uint32 = 0x420080
+	TagResultMessage               uint32 = 0x42007D
+	TagResultReason                uint32 = 0x42007E
+	TagResultStatus                uint32 = 0x42007F
 	TagRevocationReason            uint32 = 0x420081
 	TagRevocationReasonCode        uint32 = 0x420082
 	TagServerInformation           uint32 = 0x420088
@@ -68,12 +69,11 @@ const (
 	TagTemplateAttribute           uint32 = 0x420091
 	TagTimeStamp                   uint32 = 0x420092
 	TagUniqueIdentifier            uint32 = 0x420094
+	TagValidityIndicator           uint32 = 0x42009B
 	TagData                        uint32 = 0x4200C2
 	TagSignatureData               uint32 = 0x4200C3
 	TagMACData                     uint32 = 0x4200C6
-	TagValidityIndicator           uint32 = 0x4200DC
 	TagPrivateKeyUniqueID          uint32 = 0x420066
-	TagPublicKeyUniqueID           uint32 = 0x42006E
 	TagVendorIdentification        uint32 = 0x42009D
 	TagServerName                  uint32 = 0x420089
 	TagAttributes                  uint32 = 0x420137 // KMIP 2.0/2.1 Attributes structure
