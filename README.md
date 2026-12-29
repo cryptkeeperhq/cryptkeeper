@@ -29,22 +29,24 @@ Select where key material lives or which HSM / Cloud KMS wraps your Key Encrypti
   - **CSR Workflow:** Generate keypair inside CryptKeeper → export PKCS#10 CSR → sign externally → upload & activate.
   - **Import Workflow:** Import an externally signed Intermediate CA cert + key + chain.
   - **Quick Dev Sub-CA:** One-click local dev Sub-CA.
-- Purpose-built issuance profiles (`kmip-client`, `mtls-access`, `tls-server`, `code-signing`, `custom`), CSR signing, revocation, and live signed **RFC 5280 X.509 v2 CRLs**.
+- Purpose-built issuance profiles (`kmip-client`, `mtls-access`, `tls-server`, `code-signing`, `custom`), **NIST FIPS 204 ML-DSA-65 Hybrid X.509 certificates**, CSR signing, revocation, live **RFC 5280 X.509 v2 CRLs**, and a built-in **RFC 8555 ACME v2** auto-enrollment server (`/acme/directory`).
 
 ### 5. Opt-In Transform Engine (`internal/transform`)
 - Layered directly on top of your KMS keys:
-  - **FPE (NIST FF3-1):** Format-preserving encryption for credit cards (`4532-0151-1283-0366`), SSNs (`123-45-6789`), numeric & alphanumeric IDs.
-  - **Masking:** One-way redaction (`***-**-6789`, `a****@example.com`).
-  - **Tokenization:** Reversible `tok_...` opaque tokens backed by KMS.
+  - **FPE (NIST SP 800-38G FF1 default + per-record tweak + PCI-DSS BIN/Last-4 preservation):** Format-preserving encryption for credit cards, SSNs, numeric & alphanumeric IDs.
+  - **Blind Indexing (`blind-index`):** Keyed HMAC-SHA256 deterministic pseudonyms (`idx_...`) for exact-match DB queries on encrypted columns.
+  - **Convergent & Expiring Tokenization:** Reversible `tok_...` opaque tokens with optional deterministic deduplication and TTL expiration.
+  - **Masking, Batch/JSON Field Transform & LLM PII Guard:** Redact SSNs, cards, emails, and phones from free-text LLM prompts and re-hydrate responses via KMS.
 
 ### 6. Secrets Vault & Event-Driven External Sync (`internal/sync`)
 - Versioned KV namespaces with envelope encryption.
 - Per-namespace **External Secrets Sync** (HashiCorp Vault KV v2/v1, AWS SSM, Azure Key Vault, HTTP Webhooks) triggered immediately on secret **create, update, rotate, and delete**, plus a leader-only 5-minute retry reconciliation loop.
 
-### 7. Encrypted Write-Ahead Log, Unified RBAC & Multi-Node HA
+### 7. Encrypted WAL, Granular RBAC, OIDC/SSO, Quorum, Shamir Seal & Kubernetes HA
 - **Encrypted WAL (`internal/wal`):** Append-only segmented log with CRC32-Castagnoli checksums, AES-256-GCM encryption bound to `LSN || PrevHash` AAD, SHA-256 hash chaining, `fsync` durability, and `/api/wal/verify`.
-- **Unified Tenant RBAC (`internal/models/rbac.go`):** Multi-tenant isolation, 5 built-in roles (`admin`, `kms-operator`, `pki-operator`, `secrets-editor`, `auditor`), JWT v5, revocable `ck_tok_...` Machine API Tokens, and mTLS certificate bindings.
-- **Pluggable Cluster HA (`internal/cluster`):** `Coordinator` interface with `PostgresCoordinator` (atomic lease-based leader election, `LISTEN/NOTIFY` cross-node cache sync, and Kubernetes `/healthz` & `/readyz` probes).
+- **Granular Resource-Scoped RBAC & OIDC/SSO (`internal/models/rbac.go`, `internal/handlers/oidc.go`):** Scope users, `ck_tok_...` API tokens, and mTLS certs to specific secret namespace globs, KMS key prefixes, and actions; map Entra ID / Okta / Google / K8s OIDC groups directly to scoped bindings.
+- **Pure-Go M-of-N Shamir Unseal, Auto-Unseal, Auto-Rotation & Dual-Control Quorum:** GF(256) Shamir barrier sharing, KMS/HSM auto-unseal, leader-only scheduled key rotation with Slack/Webhook alerts, and 2-person Quorum Approvals for destructive operations.
+- **Kubernetes Native (`charts/cryptkeeper`, `cmd/agent`):** Production HA Helm Chart (Postgres StatefulSet, PodDisruptionBudget, Traefik Ingress, `/healthz` + `/readyz`) plus a zero-dependency **Sidecar / initContainer Agent** (`cryptkeeper-agent`) for syncing secrets and auto-enrolling ACME v2 PQC Hybrid TLS certs into pods.
 
 ---
 
@@ -110,12 +112,33 @@ go build -o cryptkeeper-cli ./cmd/cli
 
 ---
 
+## Kubernetes Deployment (Helm & Sidecar Agent)
+
+```bash
+# Lint & install on Rancher Desktop / any Kubernetes cluster
+helm lint charts/cryptkeeper
+helm upgrade --install cryptkeeper charts/cryptkeeper --namespace cryptkeeper --create-namespace
+
+# Run the lightweight sidecar / initContainer agent to inject secrets & ACME PQC certs
+go build -o cryptkeeper-agent ./cmd/agent
+./cryptkeeper-agent --once \
+  --addr https://localhost:8000 \
+  --token ck_tok_... \
+  --namespaces /projects/foo \
+  --acme-domains app.default.svc.cluster.local \
+  --pqc-hybrid=true
+```
+
+---
+
 ## Repository Layout
 
 ```text
+charts/cryptkeeper/   Production HA Helm Chart (Deployment, PDB, Postgres, UI, Ingress)
 cmd/
-  cryptkeeper/        Main server (HTTPS REST, KMIP :5696, gRPC :50051)
+  cryptkeeper/        Main server (HTTPS REST, ACME v2, KMIP :5696, gRPC :50051)
   cli/                CryptKeeper CLI (auth, kms, kv, pki, kmip, cluster, wal)
+  agent/              Lightweight Kubernetes Secrets & ACME/PKI Sidecar Agent
 config/               YAML + environment configuration loader
 cryptkeeper-ui/       Vite + React 18 + TypeScript + Tailwind CSS console
 internal/

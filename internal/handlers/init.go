@@ -233,6 +233,10 @@ func (h *Handler) NewHandler() *mux.Router {
 	router.HandleFunc("/register", h.RegisterUser).Methods("POST")
 	router.HandleFunc("/auth/user", h.AuthenticateUser).Methods("POST")
 	router.HandleFunc("/auth/role", h.AuthenticateAppRole).Methods("POST")
+	router.HandleFunc("/auth/oidc/providers", h.ListPublicOIDCProviders).Methods("GET")
+	router.HandleFunc("/auth/oidc/{id}/login", h.StartOIDCLogin).Methods("GET")
+	router.HandleFunc("/auth/oidc/{id}/callback", h.OIDCCallback).Methods("GET")
+	router.HandleFunc("/auth/oidc/{id}/exchange", h.ExchangeOIDCToken).Methods("POST")
 	router.Handle("/access-shared-link/{linkID}", http.HandlerFunc(h.AccessSharedLink)).Methods("GET")
 
 	// Transit Engine Router
@@ -318,6 +322,9 @@ func (h *Handler) NewHandler() *mux.Router {
 	accessRouter.Handle("/tokens", http.HandlerFunc(h.ListServiceTokens)).Methods("GET")
 	accessRouter.Handle("/tokens", http.HandlerFunc(h.CreateServiceToken)).Methods("POST")
 	accessRouter.Handle("/tokens/{id}", http.HandlerFunc(h.RevokeServiceToken)).Methods("DELETE")
+	accessRouter.Handle("/oidc/providers", http.HandlerFunc(h.ListOIDCProviders)).Methods("GET")
+	accessRouter.Handle("/oidc/providers", http.HandlerFunc(h.CreateOIDCProvider)).Methods("POST")
+	accessRouter.Handle("/oidc/providers/{id}", http.HandlerFunc(h.DeleteOIDCProvider)).Methods("DELETE")
 
 	// Multi-Tenant Management
 	tenantsRouter := authRouter.PathPrefix("/tenants").Subrouter()

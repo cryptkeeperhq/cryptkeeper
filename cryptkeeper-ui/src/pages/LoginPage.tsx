@@ -1,6 +1,12 @@
-import React, { useState } from 'react';
-import { Shield, Lock, ArrowRight, AlertCircle, CheckCircle2 } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Shield, Lock, ArrowRight, AlertCircle, CheckCircle2, Globe } from 'lucide-react';
 import { api, setAuthSession } from '../api';
+
+interface PublicOIDC {
+  id: string;
+  name: string;
+  issuer_url: string;
+}
 
 interface Props {
   onAuthenticated: (username: string) => void;
@@ -14,6 +20,27 @@ export const LoginPage: React.FC<Props> = ({ onAuthenticated }) => {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
+  const [oidcProviders, setOidcProviders] = useState<PublicOIDC[]>([]);
+
+  useEffect(() => {
+    // Handle OIDC SSO redirect callback (#/overview?sso_token=...&sso_user=...)
+    const hash = window.location.hash;
+    const qIdx = hash.indexOf('?');
+    if (qIdx !== -1) {
+      const params = new URLSearchParams(hash.slice(qIdx + 1));
+      const ssoToken = params.get('sso_token');
+      const ssoUser = params.get('sso_user') || 'sso-user';
+      if (ssoToken) {
+        setAuthSession(ssoToken, ssoUser);
+        window.location.hash = '#/overview';
+        onAuthenticated(ssoUser);
+        return;
+      }
+    }
+    api.get<PublicOIDC[]>('/auth/oidc/providers').then((list) => {
+      if (Array.isArray(list)) setOidcProviders(list);
+    }).catch(() => {});
+  }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -142,6 +169,24 @@ export const LoginPage: React.FC<Props> = ({ onAuthenticated }) => {
               <ArrowRight className="w-4 h-4" />
             </button>
           </form>
+
+          {oidcProviders.length > 0 && (
+            <div className="mt-5 pt-5 border-t border-slate-800 space-y-2">
+              <div className="text-[11px] uppercase tracking-wider text-slate-500 text-center mb-2">
+                Single Sign-On (OIDC)
+              </div>
+              {oidcProviders.map((p) => (
+                <a
+                  key={p.id}
+                  href={`/api/auth/oidc/${p.id}/login?return_url=${encodeURIComponent(window.location.origin)}`}
+                  className="w-full py-2.5 px-4 bg-slate-950 hover:bg-slate-800 border border-slate-800 hover:border-indigo-500/40 text-white font-medium text-sm rounded-xl transition flex items-center justify-center gap-2"
+                >
+                  <Globe className="w-4 h-4 text-indigo-400" />
+                  <span>Continue with {p.name}</span>
+                </a>
+              ))}
+            </div>
+          )}
         </div>
 
         <p className="text-center text-xs text-slate-500 mt-6">

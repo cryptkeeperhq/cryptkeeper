@@ -12,6 +12,7 @@ import {
   Filter,
   Scale,
   Lock,
+  Globe,
 } from 'lucide-react';
 import { api } from '../api';
 import { ManagedKey, RoleBinding, RoleSpec, SecretPath, ServiceToken, TenantItem, UserItem } from '../types';
@@ -54,8 +55,19 @@ interface SealInfo {
   auto_unseal_backend?: string;
 }
 
+interface OIDCProviderItem {
+  id: string;
+  name: string;
+  issuer_url: string;
+  client_id: string;
+  groups_claim: string;
+  default_role: string;
+  group_mappings?: { group: string; role: string; resource_patterns?: string[] }[];
+  enabled: boolean;
+}
+
 export const AccessPage: React.FC = () => {
-  const [tab, setTab] = useState<'rbac' | 'tokens' | 'users' | 'quorum' | 'security'>('rbac');
+  const [tab, setTab] = useState<'rbac' | 'tokens' | 'users' | 'oidc' | 'quorum' | 'security'>('rbac');
   const [roles, setRoles] = useState<RoleSpec[]>([]);
   const [bindings, setBindings] = useState<RoleBinding[]>([]);
   const [tokens, setTokens] = useState<ServiceToken[]>([]);
@@ -68,6 +80,14 @@ export const AccessPage: React.FC = () => {
   const [shamirShares, setShamirShares] = useState<string[]>([]);
   const [unsealInput, setUnsealInput] = useState('');
   const [webhookURL, setWebhookURL] = useState('');
+  const [oidcList, setOidcList] = useState<OIDCProviderItem[]>([]);
+  const [oidcName, setOidcName] = useState('');
+  const [oidcIssuer, setOidcIssuer] = useState('');
+  const [oidcClientId, setOidcClientId] = useState('');
+  const [oidcClientSecret, setOidcClientSecret] = useState('');
+  const [oidcGroup, setOidcGroup] = useState('');
+  const [oidcRole, setOidcRole] = useState('secrets-editor');
+  const [oidcPatterns, setOidcPatterns] = useState('/projects/*');
 
   // New Role Binding form
   const [showBindForm, setShowBindForm] = useState(false);
@@ -99,7 +119,7 @@ export const AccessPage: React.FC = () => {
   const [error, setError] = useState('');
 
   const load = async () => {
-    const [r, b, t, u, tn, sp, kk, qr, si, wh] = await Promise.all([
+    const [r, b, t, u, tn, sp, kk, qr, si, wh, op] = await Promise.all([
       api.get<RoleSpec[]>('/access/roles').catch(() => []),
       api.get<RoleBinding[]>('/access/bindings').catch(() => []),
       api.get<ServiceToken[]>('/access/tokens').catch(() => []),
@@ -110,6 +130,7 @@ export const AccessPage: React.FC = () => {
       api.get<QuorumReq[]>('/quorum/requests').catch(() => []),
       api.get<SealInfo>('/admin/seal/status').catch(() => null),
       api.get<{ webhook_url: string }>('/alerts/webhook').catch(() => ({ webhook_url: '' })),
+      api.get<OIDCProviderItem[]>('/access/oidc/providers').catch(() => []),
     ]);
     setRoles(Array.isArray(r) ? r : []);
     setBindings(Array.isArray(b) ? b : []);
@@ -121,6 +142,7 @@ export const AccessPage: React.FC = () => {
     setQuorumReqs(Array.isArray(qr) ? qr : []);
     setSealInfo(si);
     setWebhookURL(wh?.webhook_url || '');
+    setOidcList(Array.isArray(op) ? op : []);
   };
 
   useEffect(() => {
@@ -327,6 +349,7 @@ export const AccessPage: React.FC = () => {
           { id: 'rbac', label: `Role Bindings (${bindings.length})`, icon: ShieldCheck },
           { id: 'tokens', label: `API Tokens (${tokens.length})`, icon: KeySquare },
           { id: 'users', label: `Users (${users.length})`, icon: Users },
+          { id: 'oidc', label: `OIDC / SSO (${oidcList.length})`, icon: Globe },
           { id: 'quorum', label: `Quorum Approvals (${quorumReqs.filter((q) => q.status === 'pending').length})`, icon: Scale },
           { id: 'security', label: 'Shamir Seal & Alerts', icon: Lock },
         ].map(({ id, label, icon: Icon }) => (
@@ -644,6 +667,87 @@ export const AccessPage: React.FC = () => {
                 <span className="font-mono text-slate-500">{u.id}</span>
               </div>
             ))}
+          </div>
+        </div>
+      )}
+
+      {/* OIDC / SSO Providers Tab */}
+      {tab === 'oidc' && (
+        <div className="space-y-4">
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setError('');
+              try {
+                await api.post('/access/oidc/providers', {
+                  name: oidcName,
+                  issuer_url: oidcIssuer,
+                  client_id: oidcClientId,
+                  client_secret: oidcClientSecret,
+                  group_mappings: oidcGroup
+                    ? [{ group: oidcGroup, role: oidcRole, resource_patterns: parsePatterns(oidcPatterns) }]
+                    : [],
+                });
+                setOidcName('');
+                setOidcIssuer('');
+                setOidcClientId('');
+                setOidcClientSecret('');
+                setOidcGroup('');
+                setNotice('Configured OIDC / SSO Provider — login button now active on Sign In screen!');
+                await load();
+              } catch (err) {
+                setError(err instanceof Error ? err.message : 'Failed to create OIDC provider');
+              }
+            }}
+            className="bg-slate-900 border border-indigo-500/30 rounded-xl p-5 space-y-3"
+          >
+            <div className="text-sm font-semibold text-white">Add OIDC / SSO Identity Provider (Entra ID, Okta, Google, Keycloak, K8s OIDC)</div>
+            <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+              <input required placeholder="Provider Name (e.g. Entra ID)" value={oidcName} onChange={(e) => setOidcName(e.target.value)} className="px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-sm text-white" />
+              <input required placeholder="Issuer URL (https://...)" value={oidcIssuer} onChange={(e) => setOidcIssuer(e.target.value)} className="px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-sm font-mono text-white" />
+              <input required placeholder="Client ID" value={oidcClientId} onChange={(e) => setOidcClientId(e.target.value)} className="px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-sm font-mono text-white" />
+              <input type="password" placeholder="Client Secret (optional for PKCE)" value={oidcClientSecret} onChange={(e) => setOidcClientSecret(e.target.value)} className="px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-sm text-white" />
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+              <input placeholder="IdP Group Claim (e.g. platform-admins)" value={oidcGroup} onChange={(e) => setOidcGroup(e.target.value)} className="px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-xs font-mono text-white" />
+              <select value={oidcRole} onChange={(e) => setOidcRole(e.target.value)} className="px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-xs text-white">
+                {roles.map((r) => (
+                  <option key={r.id} value={r.id}>{r.name}</option>
+                ))}
+              </select>
+              <input placeholder="Resource Patterns (e.g. /projects/*)" value={oidcPatterns} onChange={(e) => setOidcPatterns(e.target.value)} className="px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-xs font-mono text-white" />
+              <button type="submit" className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-medium text-white">Add OIDC Provider</button>
+            </div>
+          </form>
+
+          <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-5 space-y-2">
+            {oidcList.length === 0 ? (
+              <p className="text-sm text-slate-500 py-6 text-center">No OIDC / SSO providers configured yet.</p>
+            ) : (
+              oidcList.map((p) => (
+                <div key={p.id} className="p-3.5 rounded-lg bg-slate-950 border border-slate-800 flex items-center justify-between text-xs gap-3">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <span className="font-semibold text-white">{p.name}</span>
+                      <span className="font-mono text-indigo-300">{p.issuer_url}</span>
+                    </div>
+                    <div className="text-slate-500 font-mono mt-1">
+                      Client ID: {p.client_id} · Workload Exchange: POST /api/auth/oidc/{p.id}/exchange
+                    </div>
+                  </div>
+                  <button
+                    onClick={async () => {
+                      await api.del(`/access/oidc/providers/${p.id}`);
+                      setNotice('Removed OIDC provider');
+                      await load();
+                    }}
+                    className="text-slate-500 hover:text-red-400"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              ))
+            )}
           </div>
         </div>
       )}

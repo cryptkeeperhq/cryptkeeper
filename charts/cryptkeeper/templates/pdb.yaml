@@ -1,0 +1,14 @@
+{{- if .Values.pdb.enabled }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "cryptkeeper.fullname" . }}
+  labels:
+    {{- include "cryptkeeper.labels" . | nindent 4 }}
+spec:
+  minAvailable: {{ .Values.pdb.minAvailable }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ include "cryptkeeper.name" . }}
+      app.kubernetes.io/component: server
+{{- end }}

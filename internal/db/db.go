@@ -102,6 +102,7 @@ func createSchema(db *pg.DB) error {
 		(*models.TokenRecord)(nil),
 		(*models.SyncRule)(nil),
 		(*models.QuorumRequest)(nil),
+		(*models.OIDCProvider)(nil),
 	}
 
 	for _, model := range models {

@@ -1,0 +1,15 @@
+apiVersion: v2
+name: cryptkeeper
+description: Post-Quantum Secrets Vault, KMaaS, OASIS KMIP 1.4/2.1, Offline-Root PKI & ACME v2
+type: application
+version: 2.0.0
+appVersion: "2.0.0"
+keywords:
+  - post-quantum
+  - pqc
+  - kms
+  - kmip
+  - secrets
+  - pki
+  - acme
+home: https://github.com/cryptkeeperhq/cryptkeeper

@@ -1,0 +1,51 @@
+replicaCount: 2
+
+image:
+  repository: cryptkeeper-server
+  tag: "local"
+  pullPolicy: IfNotPresent
+
+ui:
+  enabled: true
+  replicaCount: 1
+  image:
+    repository: cryptkeeper-ui
+    tag: "local"
+    pullPolicy: IfNotPresent
+  service:
+    type: ClusterIP
+    port: 3000
+
+service:
+  type: ClusterIP
+  httpsPort: 8000
+  kmipPort: 5696
+  grpcPort: 50051
+
+postgres:
+  bundled: true
+  image: postgres:17-alpine
+  host: ""
+  port: 5432
+  user: postgres
+  password: mysecretpassword
+  database: cryptkeeper
+
+jwtKey: "cryptkeeper-k8s-dev-jwt-secret-change-in-prod"
+
+pdb:
+  enabled: true
+  minAvailable: 1
+
+ingress:
+  enabled: true
+  className: traefik
+  host: cryptkeeper.local
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    cpu: 500m
+    memory: 512Mi
