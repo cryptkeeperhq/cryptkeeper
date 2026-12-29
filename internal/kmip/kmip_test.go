@@ -175,16 +175,67 @@ func TestKMIPServerEndToEndWithPQC(t *testing.T) {
 		t.Fatalf("expected valid PQC signature via KMIP, got %+v", vi)
 	}
 
-	// 4. Locate, Rekey, Revoke, Destroy
+	// 4. OASIS Baseline Profile wire-format checks (PyKMIP strict parser requirements)
+	// 4a. DiscoverVersions intersection with KMIP 1.2
+	dv2 := sendKMIP(t, conn, OpDiscoverVersions,
+		Struct(TagProtocolVersion, Int(TagProtocolVersionMajor, 1), Int(TagProtocolVersionMinor, 2)),
+		Struct(TagProtocolVersion, Int(TagProtocolVersionMajor, 2), Int(TagProtocolVersionMinor, 1)),
+	)
+	if len(dv2.FindAll(TagProtocolVersion)) != 2 {
+		t.Fatalf("expected 2 intersected protocol versions, got %d", len(dv2.FindAll(TagProtocolVersion)))
+	}
+
+	// 4b. Query strict OASIS tag order (Operation -> ObjectType -> VendorIdentification -> ServerInformation)
+	qr := sendKMIP(t, conn, OpQuery, Enum(TagQueryFunction, QueryOperations), Enum(TagQueryFunction, QueryObjects), Enum(TagQueryFunction, QueryServerInformation))
+	if len(qr.Children) < 4 || qr.Children[0].Tag != TagOperation {
+		t.Fatalf("Query response must emit Operation tags first per OASIS spec, got first tag 0x%06x", qr.Children[0].Tag)
+	}
+
+	// 4c. Get returns KeyBlock with mandatory KeyFormatType first and no illegal tags
+	getResp := sendKMIP(t, conn, OpGet, Text(TagUniqueIdentifier, aesUID.StrVal))
+	sk, ok := getResp.Find(TagSymmetricKey)
+	if !ok {
+		t.Fatalf("expected SymmetricKey in Get response")
+	}
+	kb, ok := sk.Find(TagKeyBlock)
+	if !ok || len(kb.Children) < 4 || kb.Children[0].Tag != TagKeyFormatType || kb.Children[0].EnumVal != KeyFormatRaw {
+		t.Fatalf("KeyBlock must start with mandatory KeyFormatType=Raw, got %+v", kb)
+	}
+
+	// 4d. GetAttributeList & GetAttributes (OASIS Name struct + x- custom attrs + filter)
+	attrList := sendKMIP(t, conn, OpGetAttributeList, Text(TagUniqueIdentifier, aesUID.StrVal))
+	if len(attrList.FindAll(TagAttributeName)) < 7 {
+		t.Fatalf("expected >=7 attribute names in GetAttributeList, got %d", len(attrList.FindAll(TagAttributeName)))
+	}
+	attrs := sendKMIP(t, conn, OpGetAttributes, Text(TagUniqueIdentifier, aesUID.StrVal), Text(TagAttributeName, "Name"))
+	attrItems := attrs.FindAll(TagAttribute)
+	if len(attrItems) != 1 {
+		t.Fatalf("expected filtered GetAttributes to return 1 attribute, got %d", len(attrItems))
+	}
+	av, _ := attrItems[0].Find(TagAttributeValue)
+	if av == nil || av.Type != TypeStructure {
+		t.Fatalf("OASIS Name AttributeValue must be a Structure (NameValue + NameType), got %+v", av)
+	}
+
+	// 4e. Locate, Rekey, Revoke (with KeyCompromise -> Compromised), Destroy
 	loc := sendKMIP(t, conn, OpLocate)
 	if len(loc.FindAll(TagUniqueIdentifier)) != 2 {
 		t.Fatalf("expected 2 located keys, got %d", len(loc.FindAll(TagUniqueIdentifier)))
 	}
 	sendKMIP(t, conn, OpRekey, Text(TagUniqueIdentifier, aesUID.StrVal))
-	sendKMIP(t, conn, OpRevoke, Text(TagUniqueIdentifier, aesUID.StrVal))
+	sendKMIP(t, conn, OpRevoke,
+		Text(TagUniqueIdentifier, aesUID.StrVal),
+		Struct(TagRevocationReason, Enum(TagRevocationReasonCode, RevocationKeyCompromise)),
+	)
+	stateAttrs := sendKMIP(t, conn, OpGetAttributes, Text(TagUniqueIdentifier, aesUID.StrVal), Text(TagAttributeName, "State"))
+	if stAttr := stateAttrs.FindAll(TagAttribute); len(stAttr) == 1 {
+		if stVal, ok := stAttr[0].Find(TagAttributeValue); !ok || stVal.EnumVal != KMIPStateCompromised {
+			t.Fatalf("expected KeyCompromise revoke to set Compromised state (4), got %+v", stVal)
+		}
+	}
 	sendKMIP(t, conn, OpDestroy, Text(TagUniqueIdentifier, aesUID.StrVal))
 
-	if st := srv.Status(); st.TotalOperations < 10 {
-		t.Fatalf("expected >=10 KMIP ops recorded, got %d", st.TotalOperations)
+	if st := srv.Status(); st.TotalOperations < 14 {
+		t.Fatalf("expected >=14 KMIP ops recorded, got %d", st.TotalOperations)
 	}
 }

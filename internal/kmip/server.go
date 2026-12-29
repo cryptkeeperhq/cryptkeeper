@@ -349,19 +349,59 @@ func kmipAlgToKMS(algEnum uint32, algName string, keyLen int32) string {
 		return kms.AlgECDSAP256
 	case KMIPAlgEd25519:
 		return kms.AlgEd25519
-	case KMIPAlgMLKEM768:
+	case KMIPAlgMLKEM768, KMIPAlgVendorMLKEM768:
 		return kms.AlgMLKEM768
-	case KMIPAlgMLKEM1024:
+	case KMIPAlgMLKEM1024, KMIPAlgVendorMLKEM1024:
 		return kms.AlgMLKEM1024
-	case KMIPAlgX25519MLKEM768:
+	case KMIPAlgX25519MLKEM768, KMIPAlgVendorX25519MLKEM768:
 		return kms.AlgX25519MLKEM768
-	case KMIPAlgMLDSA65:
+	case KMIPAlgMLDSA65, KMIPAlgVendorMLDSA65:
 		return kms.AlgMLDSA65
-	case KMIPAlgMLDSA87:
+	case KMIPAlgMLDSA87, KMIPAlgVendorMLDSA87:
 		return kms.AlgMLDSA87
 	default:
 		return kms.AlgAES256GCM
 	}
+}
+
+func kmsAlgToKMIP(alg string) (uint32, int32) {
+	switch alg {
+	case kms.AlgAES256GCM:
+		return KMIPAlgAES, 256
+	case kms.AlgChaCha20Poly1305:
+		return KMIPAlgChaCha20, 256
+	case kms.AlgHMACSHA256:
+		return KMIPAlgHMACSHA256, 256
+	case kms.AlgRSA2048:
+		return KMIPAlgRSA, 2048
+	case kms.AlgRSA4096:
+		return KMIPAlgRSA, 4096
+	case kms.AlgECDSAP256:
+		return KMIPAlgECDSA, 256
+	case kms.AlgECDSAP384:
+		return KMIPAlgECDSA, 384
+	case kms.AlgEd25519:
+		return KMIPAlgEd25519, 256
+	case kms.AlgMLKEM768:
+		return KMIPAlgVendorMLKEM768, 768
+	case kms.AlgMLKEM1024:
+		return KMIPAlgVendorMLKEM1024, 1024
+	case kms.AlgX25519MLKEM768:
+		return KMIPAlgVendorX25519MLKEM768, 768
+	case kms.AlgMLDSA65:
+		return KMIPAlgVendorMLDSA65, 65
+	case kms.AlgMLDSA87:
+		return KMIPAlgVendorMLDSA87, 87
+	default:
+		return KMIPAlgAES, 256
+	}
+}
+
+func kmsKeyUsageMask(key *models.ManagedKey) int32 {
+	if key.KeyType == "asymmetric" {
+		return 0x00000001 | 0x00000002 // Sign | Verify
+	}
+	return 0x00000004 | 0x00000008 // Encrypt | Decrypt
 }
 
 func kmsStateToKMIP(st models.KeyState) uint32 {
@@ -390,7 +430,9 @@ func extractAlgAndName(payload Item) (alg string, name string) {
 		if a, ok := container.Find(TagCryptographicAlgorithm); ok {
 			algEnum = a.EnumVal
 		}
-		if an, ok := container.Find(TagAlgorithmName); ok {
+		if an, ok := container.Find(TagVendorAlgorithmName); ok {
+			algName = an.StrVal
+		} else if an, ok := container.Find(TagAlgorithmName); ok {
 			algName = an.StrVal
 		}
 		if kl, ok := container.Find(TagCryptographicLength); ok {
@@ -422,8 +464,25 @@ func extractAlgAndName(payload Item) (alg string, name string) {
 	}
 
 	inspect(payload)
-	if ta, ok := payload.Find(TagTemplateAttribute); ok {
-		inspect(*ta)
+	// Support KMIP 1.2/1.4 TemplateAttribute variants and KMIP 2.0/2.1 Attributes
+	for _, containerTag := range []uint32{
+		TagTemplateAttribute,
+		TagCommonTemplateAttribute,
+		TagPrivateKeyTemplateAttribute,
+		TagPublicKeyTemplateAttribute,
+		TagAttributes,
+	} {
+		if c, ok := payload.Find(containerTag); ok {
+			inspect(*c)
+		}
+	}
+	// Also inspect managed object KeyBlocks (used by PyKMIP Register)
+	for _, objTag := range []uint32{TagSymmetricKey, TagPrivateKey, TagPublicKey} {
+		if obj, ok := payload.Find(objTag); ok {
+			if kb, ok := obj.Find(TagKeyBlock); ok {
+				inspect(*kb)
+			}
+		}
 	}
 	return kmipAlgToKMS(algEnum, algName, keyLen), name
 }
@@ -432,35 +491,74 @@ func (s *Server) dispatchOp(clientID string, op uint32, payload Item) Item {
 	switch op {
 	case OpDiscoverVersions:
 		s.recordOp(clientID, "DiscoverVersions", "", "Success")
-		return okBatchItem(op,
-			Struct(TagProtocolVersion, Int(TagProtocolVersionMajor, 2), Int(TagProtocolVersionMinor, 1)),
-			Struct(TagProtocolVersion, Int(TagProtocolVersionMajor, 2), Int(TagProtocolVersionMinor, 0)),
-			Struct(TagProtocolVersion, Int(TagProtocolVersionMajor, 1), Int(TagProtocolVersionMinor, 4)),
-		)
+		supported := [][2]int32{{2, 1}, {2, 0}, {1, 4}, {1, 3}, {1, 2}}
+		requested := payload.FindAll(TagProtocolVersion)
+		var out []Item
+		if len(requested) == 0 {
+			for _, v := range supported {
+				out = append(out, Struct(TagProtocolVersion, Int(TagProtocolVersionMajor, v[0]), Int(TagProtocolVersionMinor, v[1])))
+			}
+		} else {
+			reqSet := make(map[[2]int32]bool, len(requested))
+			for _, r := range requested {
+				maj, _ := r.Find(TagProtocolVersionMajor)
+				min, _ := r.Find(TagProtocolVersionMinor)
+				if maj != nil && min != nil {
+					reqSet[[2]int32{maj.IntVal, min.IntVal}] = true
+				}
+			}
+			for _, v := range supported {
+				if reqSet[v] {
+					out = append(out, Struct(TagProtocolVersion, Int(TagProtocolVersionMajor, v[0]), Int(TagProtocolVersionMinor, v[1])))
+				}
+			}
+		}
+		return okBatchItem(op, out...)
 
 	case OpQuery:
 		s.recordOp(clientID, "Query", "", "Success")
-		return okBatchItem(op,
-			Text(TagVendorIdentification, "CryptKeeper PQC KMaaS / KMIP Server"),
-			Struct(TagServerInformation,
-				Text(TagServerName, "cryptkeeper-kmip"),
-			),
-			Enum(TagOperation, OpCreate),
-			Enum(TagOperation, OpCreateKeyPair),
-			Enum(TagOperation, OpRegister),
-			Enum(TagOperation, OpRekey),
-			Enum(TagOperation, OpLocate),
-			Enum(TagOperation, OpGet),
-			Enum(TagOperation, OpGetAttributes),
-			Enum(TagOperation, OpActivate),
-			Enum(TagOperation, OpRevoke),
-			Enum(TagOperation, OpDestroy),
-			Enum(TagOperation, OpEncrypt),
-			Enum(TagOperation, OpDecrypt),
-			Enum(TagOperation, OpSign),
-			Enum(TagOperation, OpSignatureVerify),
-			Enum(TagOperation, OpMAC),
-		)
+		qFuncs := payload.FindAll(TagQueryFunction)
+		wantOps, wantObjs, wantInfo := len(qFuncs) == 0, len(qFuncs) == 0, len(qFuncs) == 0
+		for _, qf := range qFuncs {
+			switch qf.EnumVal {
+			case QueryOperations:
+				wantOps = true
+			case QueryObjects:
+				wantObjs = true
+			case QueryServerInformation:
+				wantInfo = true
+			}
+		}
+		// Strict OASIS KMIP QueryResponsePayload field order:
+		// Operation(s) -> ObjectType(s) -> VendorIdentification -> ServerInformation
+		var out []Item
+		if wantOps {
+			for _, supportedOp := range []uint32{
+				OpCreate, OpCreateKeyPair, OpRegister, OpRekey, OpLocate,
+				OpGet, OpGetAttributes, OpGetAttributeList,
+				OpActivate, OpRevoke, OpDestroy,
+				OpQuery, OpDiscoverVersions,
+				OpEncrypt, OpDecrypt, OpSign, OpSignatureVerify, OpMAC,
+			} {
+				out = append(out, Enum(TagOperation, supportedOp))
+			}
+		}
+		if wantObjs {
+			out = append(out,
+				Enum(TagObjectType, ObjSymmetricKey),
+				Enum(TagObjectType, ObjPublicKey),
+				Enum(TagObjectType, ObjPrivateKey),
+			)
+		}
+		if wantInfo {
+			out = append(out,
+				Text(TagVendorIdentification, "CryptKeeper PQC KMaaS / KMIP Server"),
+				Struct(TagServerInformation,
+					Text(TagServerName, "cryptkeeper-kmip"),
+				),
+			)
+		}
+		return okBatchItem(op, out...)
 
 	case OpCreate:
 		alg, name := extractAlgAndName(payload)
@@ -506,11 +604,16 @@ func (s *Server) dispatchOp(clientID string, op uint32, payload Item) Item {
 		var rawMat []byte
 		if km, ok := payload.Find(TagKeyMaterial); ok {
 			rawMat = km.BytesVal
-		} else if sk, ok := payload.Find(TagSymmetricKey); ok {
-			if kb, ok := sk.Find(TagKeyBlock); ok {
-				if kv, ok := kb.Find(TagKeyValue); ok {
-					if km, ok := kv.Find(TagKeyMaterial); ok {
-						rawMat = km.BytesVal
+		} else {
+			for _, objTag := range []uint32{TagSymmetricKey, TagPrivateKey, TagPublicKey} {
+				if obj, ok := payload.Find(objTag); ok {
+					if kb, ok := obj.Find(TagKeyBlock); ok {
+						if kv, ok := kb.Find(TagKeyValue); ok {
+							if km, ok := kv.Find(TagKeyMaterial); ok {
+								rawMat = km.BytesVal
+								break
+							}
+						}
 					}
 				}
 			}
@@ -562,7 +665,7 @@ func (s *Server) dispatchOp(clientID string, op uint32, payload Item) Item {
 		if !ok {
 			return errBatchItem(op, ReasonInvalidMessage, "missing UniqueIdentifier")
 		}
-		mat, pub, key, err := s.kms.ExportRawMaterial(uid.StrVal)
+		mat, _, key, err := s.kms.ExportRawMaterial(uid.StrVal)
 		if err != nil {
 			s.recordOp(clientID, "Get", uid.StrVal, "Failed")
 			return errBatchItem(op, ReasonItemNotFound, err.Error())
@@ -573,12 +676,14 @@ func (s *Server) dispatchOp(clientID string, op uint32, payload Item) Item {
 			objType = ObjPrivateKey
 			objTag = TagPrivateKey
 		}
+		algEnum, bitLen := kmsAlgToKMIP(key.Algorithm)
+		// Strict OASIS §2.1.3 KeyBlock order:
+		// KeyFormatType (mandatory) -> KeyValue -> CryptographicAlgorithm -> CryptographicLength
 		keyBlockChildren := []Item{
+			Enum(TagKeyFormatType, KeyFormatRaw),
 			Struct(TagKeyValue, Bytes(TagKeyMaterial, mat)),
-			Text(TagAlgorithmName, key.Algorithm),
-		}
-		if len(pub) > 0 {
-			keyBlockChildren = append(keyBlockChildren, Bytes(TagPublicKey, pub))
+			Enum(TagCryptographicAlgorithm, algEnum),
+			Int(TagCryptographicLength, bitLen),
 		}
 		s.recordOp(clientID, "Get", key.ID, "Success")
 		return okBatchItem(op,
@@ -597,14 +702,68 @@ func (s *Server) dispatchOp(clientID string, op uint32, payload Item) Item {
 			s.recordOp(clientID, "GetAttributes", uid.StrVal, "Failed")
 			return errBatchItem(op, ReasonItemNotFound, err.Error())
 		}
+		objType := ObjSymmetricKey
+		if key.KeyType == "asymmetric" || key.KeyType == "kem" {
+			objType = ObjPrivateKey
+		}
+		algEnum, bitLen := kmsAlgToKMIP(key.Algorithm)
+
+		requestedNames := make(map[string]bool)
+		for _, an := range payload.FindAll(TagAttributeName) {
+			requestedNames[an.StrVal] = true
+		}
+		want := func(attrName string) bool {
+			return len(requestedNames) == 0 || requestedNames[attrName]
+		}
+
+		allAttrs := []struct {
+			name string
+			item Item
+		}{
+			{"Unique Identifier", Struct(TagAttribute, Text(TagAttributeName, "Unique Identifier"), Text(TagAttributeValue, key.ID))},
+			{"Object Type", Struct(TagAttribute, Text(TagAttributeName, "Object Type"), Enum(TagAttributeValue, objType))},
+			{"Cryptographic Algorithm", Struct(TagAttribute, Text(TagAttributeName, "Cryptographic Algorithm"), Enum(TagAttributeValue, algEnum))},
+			{"Cryptographic Length", Struct(TagAttribute, Text(TagAttributeName, "Cryptographic Length"), Int(TagAttributeValue, bitLen))},
+			{"Cryptographic Usage Mask", Struct(TagAttribute, Text(TagAttributeName, "Cryptographic Usage Mask"), Int(TagAttributeValue, kmsKeyUsageMask(key)))},
+			{"Name", Struct(TagAttribute, Text(TagAttributeName, "Name"), Struct(TagAttributeValue, Text(TagNameValue, key.Name), Enum(TagNameType, NameTypeUninterpretedTextString)))},
+			{"State", Struct(TagAttribute, Text(TagAttributeName, "State"), Enum(TagAttributeValue, kmsStateToKMIP(key.State)))},
+			{"x-PostQuantum", Struct(TagAttribute, Text(TagAttributeName, "x-PostQuantum"), Bool(TagAttributeValue, key.IsPQC))},
+			{"x-AlgorithmName", Struct(TagAttribute, Text(TagAttributeName, "x-AlgorithmName"), Text(TagAttributeValue, key.Algorithm))},
+			{"x-Version", Struct(TagAttribute, Text(TagAttributeName, "x-Version"), Int(TagAttributeValue, int32(key.CurrentVersion)))},
+		}
+
+		out := []Item{Text(TagUniqueIdentifier, key.ID)}
+		for _, a := range allAttrs {
+			if want(a.name) {
+				out = append(out, a.item)
+			}
+		}
 		s.recordOp(clientID, "GetAttributes", key.ID, "Success")
+		return okBatchItem(op, out...)
+
+	case OpGetAttributeList:
+		uid, ok := payload.Find(TagUniqueIdentifier)
+		if !ok {
+			return errBatchItem(op, ReasonInvalidMessage, "missing UniqueIdentifier")
+		}
+		key, err := s.kms.GetKey(uid.StrVal)
+		if err != nil {
+			s.recordOp(clientID, "GetAttributeList", uid.StrVal, "Failed")
+			return errBatchItem(op, ReasonItemNotFound, err.Error())
+		}
+		s.recordOp(clientID, "GetAttributeList", key.ID, "Success")
 		return okBatchItem(op,
 			Text(TagUniqueIdentifier, key.ID),
-			Struct(TagAttribute, Text(TagAttributeName, "Name"), Text(TagAttributeValue, key.Name)),
-			Struct(TagAttribute, Text(TagAttributeName, "Algorithm"), Text(TagAttributeValue, key.Algorithm)),
-			Struct(TagAttribute, Text(TagAttributeName, "State"), Enum(TagAttributeValue, kmsStateToKMIP(key.State))),
-			Struct(TagAttribute, Text(TagAttributeName, "PostQuantum"), Bool(TagAttributeValue, key.IsPQC)),
-			Struct(TagAttribute, Text(TagAttributeName, "Version"), Int(TagAttributeValue, int32(key.CurrentVersion))),
+			Text(TagAttributeName, "Unique Identifier"),
+			Text(TagAttributeName, "Object Type"),
+			Text(TagAttributeName, "Cryptographic Algorithm"),
+			Text(TagAttributeName, "Cryptographic Length"),
+			Text(TagAttributeName, "Cryptographic Usage Mask"),
+			Text(TagAttributeName, "Name"),
+			Text(TagAttributeName, "State"),
+			Text(TagAttributeName, "x-PostQuantum"),
+			Text(TagAttributeName, "x-AlgorithmName"),
+			Text(TagAttributeName, "x-Version"),
 		)
 
 	case OpActivate:
@@ -624,7 +783,15 @@ func (s *Server) dispatchOp(clientID string, op uint32, payload Item) Item {
 		if !ok {
 			return errBatchItem(op, ReasonInvalidMessage, "missing UniqueIdentifier")
 		}
-		if _, err := s.kms.SetKeyState(uid.StrVal, models.KeyStateDeactivated, "kmip:"+clientID); err != nil {
+		targetState := models.KeyStateDeactivated
+		if rr, ok := payload.Find(TagRevocationReason); ok {
+			if rc, ok := rr.Find(TagRevocationReasonCode); ok {
+				if rc.EnumVal == RevocationKeyCompromise || rc.EnumVal == RevocationCACompromise {
+					targetState = models.KeyStateCompromised
+				}
+			}
+		}
+		if _, err := s.kms.SetKeyState(uid.StrVal, targetState, "kmip:"+clientID); err != nil {
 			s.recordOp(clientID, "Revoke", uid.StrVal, "Failed")
 			return errBatchItem(op, ReasonGeneralFailure, err.Error())
 		}

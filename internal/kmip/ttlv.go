@@ -25,55 +25,60 @@ const (
 
 // Standard KMIP Tags (3-byte unsigned integers, 0x42xxxx)
 const (
-	TagAttribute                uint32 = 0x420008
-	TagAttributeName            uint32 = 0x42000A
-	TagAttributeValue           uint32 = 0x42000B
-	TagBatchCount               uint32 = 0x42000D
-	TagBatchItem                uint32 = 0x42000F
-	TagCryptographicAlgorithm   uint32 = 0x420028
-	TagCryptographicLength      uint32 = 0x42002A
-	TagCryptographicUsageMask   uint32 = 0x42002C
-	TagKeyBlock                 uint32 = 0x420040
-	TagKeyFormatType            uint32 = 0x420042
-	TagKeyMaterial              uint32 = 0x420043
-	TagKeyValue                 uint32 = 0x420045
-	TagName                     uint32 = 0x420053
-	TagNameType                 uint32 = 0x420054
-	TagNameValue                uint32 = 0x420055
-	TagObjectType               uint32 = 0x420057
-	TagOperation                uint32 = 0x42005C
-	TagPrivateKey               uint32 = 0x420064
-	TagProtocolVersion          uint32 = 0x420069
-	TagProtocolVersionMajor     uint32 = 0x42006A
-	TagProtocolVersionMinor     uint32 = 0x42006B
-	TagPublicKey                uint32 = 0x42006D
-	TagQueryFunction            uint32 = 0x420074
-	TagRequestHeader            uint32 = 0x420077
-	TagRequestMessage           uint32 = 0x420078
-	TagRequestPayload           uint32 = 0x420079
-	TagResponseHeader           uint32 = 0x42007A
-	TagResponseMessage          uint32 = 0x42007B
-	TagResponsePayload          uint32 = 0x42007C
-	TagResultMessage            uint32 = 0x42007E
-	TagResultReason             uint32 = 0x42007F
-	TagResultStatus             uint32 = 0x420080
-	TagRevocationReason         uint32 = 0x420081
-	TagRevocationReasonCode     uint32 = 0x420082
-	TagServerInformation        uint32 = 0x420088
-	TagState                    uint32 = 0x42008D
-	TagSymmetricKey             uint32 = 0x42008F
-	TagTemplateAttribute        uint32 = 0x420091
-	TagTimeStamp                uint32 = 0x420092
-	TagUniqueIdentifier         uint32 = 0x420094
-	TagData                     uint32 = 0x4200C2
-	TagSignatureData            uint32 = 0x4200C3
-	TagMACData                  uint32 = 0x4200C6
-	TagValidityIndicator        uint32 = 0x4200DC
-	TagPrivateKeyUniqueID       uint32 = 0x420066
-	TagPublicKeyUniqueID        uint32 = 0x42006E
-	TagVendorIdentification     uint32 = 0x42009D
-	TagServerName               uint32 = 0x420089
-	TagAlgorithmName            uint32 = 0x420140 // Custom/extended tag for explicit PQC algorithm name
+	TagAttribute                   uint32 = 0x420008
+	TagAttributeName               uint32 = 0x42000A
+	TagAttributeValue              uint32 = 0x42000B
+	TagBatchCount                  uint32 = 0x42000D
+	TagBatchItem                   uint32 = 0x42000F
+	TagCommonTemplateAttribute     uint32 = 0x42001F
+	TagCryptographicAlgorithm      uint32 = 0x420028
+	TagCryptographicLength         uint32 = 0x42002A
+	TagCryptographicUsageMask      uint32 = 0x42002C
+	TagKeyBlock                    uint32 = 0x420040
+	TagKeyFormatType               uint32 = 0x420042
+	TagKeyMaterial                 uint32 = 0x420043
+	TagKeyValue                    uint32 = 0x420045
+	TagName                        uint32 = 0x420053
+	TagNameType                    uint32 = 0x420054
+	TagNameValue                   uint32 = 0x420055
+	TagObjectType                  uint32 = 0x420057
+	TagOperation                   uint32 = 0x42005C
+	TagPrivateKey                  uint32 = 0x420064
+	TagPrivateKeyTemplateAttribute uint32 = 0x420065
+	TagProtocolVersion             uint32 = 0x420069
+	TagProtocolVersionMajor        uint32 = 0x42006A
+	TagProtocolVersionMinor        uint32 = 0x42006B
+	TagPublicKey                   uint32 = 0x42006D
+	TagPublicKeyTemplateAttribute  uint32 = 0x42006F
+	TagQueryFunction               uint32 = 0x420074
+	TagRequestHeader               uint32 = 0x420077
+	TagRequestMessage              uint32 = 0x420078
+	TagRequestPayload              uint32 = 0x420079
+	TagResponseHeader              uint32 = 0x42007A
+	TagResponseMessage             uint32 = 0x42007B
+	TagResponsePayload             uint32 = 0x42007C
+	TagResultMessage               uint32 = 0x42007E
+	TagResultReason                uint32 = 0x42007F
+	TagResultStatus                uint32 = 0x420080
+	TagRevocationReason            uint32 = 0x420081
+	TagRevocationReasonCode        uint32 = 0x420082
+	TagServerInformation           uint32 = 0x420088
+	TagState                       uint32 = 0x42008D
+	TagSymmetricKey                uint32 = 0x42008F
+	TagTemplateAttribute           uint32 = 0x420091
+	TagTimeStamp                   uint32 = 0x420092
+	TagUniqueIdentifier            uint32 = 0x420094
+	TagData                        uint32 = 0x4200C2
+	TagSignatureData               uint32 = 0x4200C3
+	TagMACData                     uint32 = 0x4200C6
+	TagValidityIndicator           uint32 = 0x4200DC
+	TagPrivateKeyUniqueID          uint32 = 0x420066
+	TagPublicKeyUniqueID           uint32 = 0x42006E
+	TagVendorIdentification        uint32 = 0x42009D
+	TagServerName                  uint32 = 0x420089
+	TagAttributes                  uint32 = 0x420137 // KMIP 2.0/2.1 Attributes structure
+	TagAlgorithmName               uint32 = 0x420140 // Legacy input alias
+	TagVendorAlgorithmName         uint32 = 0x540140 // OASIS §9.1.3.1 vendor extension range (0x540000-0x54FFFF)
 )
 
 // KMIP Operations (Section 9.1.3.2.27)
@@ -85,6 +90,7 @@ const (
 	OpLocate           uint32 = 0x00000008
 	OpGet              uint32 = 0x0000000A
 	OpGetAttributes    uint32 = 0x0000000B
+	OpGetAttributeList uint32 = 0x0000000C
 	OpActivate         uint32 = 0x00000012
 	OpRevoke           uint32 = 0x00000013
 	OpDestroy          uint32 = 0x00000014
@@ -95,6 +101,27 @@ const (
 	OpSign             uint32 = 0x00000021
 	OpSignatureVerify  uint32 = 0x00000022
 	OpMAC              uint32 = 0x00000023
+)
+
+// KMIP Key Format Types (Section 9.1.3.2.3)
+const (
+	KeyFormatRaw   uint32 = 0x00000001
+	KeyFormatPKCS1 uint32 = 0x00000003
+	KeyFormatPKCS8 uint32 = 0x00000004
+)
+
+// KMIP Query Functions (Section 9.1.3.2.24)
+const (
+	QueryOperations        uint32 = 0x00000001
+	QueryObjects           uint32 = 0x00000002
+	QueryServerInformation uint32 = 0x00000003
+)
+
+// KMIP Name Types & Revocation Reason Codes
+const (
+	NameTypeUninterpretedTextString uint32 = 0x00000001
+	RevocationKeyCompromise         uint32 = 0x00000002
+	RevocationCACompromise          uint32 = 0x00000003
 )
 
 // KMIP Result Status
@@ -119,7 +146,7 @@ const (
 	ObjPrivateKey   uint32 = 0x00000004
 )
 
-// KMIP Cryptographic Algorithms (OASIS + PQC extensions)
+// KMIP Cryptographic Algorithms (OASIS Standard + §9.1.3.2.13 Vendor Extensions)
 const (
 	KMIPAlgAES             uint32 = 0x00000003
 	KMIPAlgRSA             uint32 = 0x00000004
@@ -127,6 +154,13 @@ const (
 	KMIPAlgECDSA           uint32 = 0x0000000F
 	KMIPAlgChaCha20        uint32 = 0x00000025
 	KMIPAlgEd25519         uint32 = 0x00000027
+	// OASIS §9.1.3.2.13 Vendor Extension range (0x80000000-0x8FFFFFFF) for NIST FIPS 203/204 PQC
+	KMIPAlgVendorMLKEM768       uint32 = 0x80000101
+	KMIPAlgVendorMLKEM1024      uint32 = 0x80000102
+	KMIPAlgVendorX25519MLKEM768 uint32 = 0x80000103
+	KMIPAlgVendorMLDSA65        uint32 = 0x80000104
+	KMIPAlgVendorMLDSA87        uint32 = 0x80000105
+	// Legacy input aliases kept for backward compatibility with earlier samples
 	KMIPAlgMLKEM768        uint32 = 0x00000030
 	KMIPAlgMLKEM1024       uint32 = 0x00000031
 	KMIPAlgX25519MLKEM768  uint32 = 0x00000032
