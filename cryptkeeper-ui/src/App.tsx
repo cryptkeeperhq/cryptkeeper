@@ -15,6 +15,7 @@ import {
   Moon,
   LogOut,
   Search,
+  ChevronRight,
 } from 'lucide-react';
 import { clearAuthSession, getToken, getUsername } from './api';
 import { LoginPage } from './pages/LoginPage';
@@ -105,7 +106,16 @@ export default function App() {
     if (!window.location.hash) {
       window.location.hash = `#/${tab}`;
     }
-    return () => window.removeEventListener('hashchange', onHashChange);
+    const activeMeta = (() => {
+    for (const g of NAV_GROUPS) {
+      const found = g.items.find((i) => i.id === tab);
+      if (found) return { group: g.label, label: found.label };
+    }
+    return { group: 'Platform', label: 'Overview' };
+  })();
+  const initials = (username || 'U').slice(0, 2).toUpperCase();
+
+  return () => window.removeEventListener('hashchange', onHashChange);
   }, []);
 
   useEffect(() => {
@@ -118,14 +128,32 @@ export default function App() {
     };
     window.addEventListener('ck:unauthorized', onUnauth);
     window.addEventListener('keydown', onKeyDown);
-    return () => {
+    const activeMeta = (() => {
+    for (const g of NAV_GROUPS) {
+      const found = g.items.find((i) => i.id === tab);
+      if (found) return { group: g.label, label: found.label };
+    }
+    return { group: 'Platform', label: 'Overview' };
+  })();
+  const initials = (username || 'U').slice(0, 2).toUpperCase();
+
+  return () => {
       window.removeEventListener('ck:unauthorized', onUnauth);
       window.removeEventListener('keydown', onKeyDown);
     };
   }, []);
 
   if (!authed) {
-    return (
+    const activeMeta = (() => {
+    for (const g of NAV_GROUPS) {
+      const found = g.items.find((i) => i.id === tab);
+      if (found) return { group: g.label, label: found.label };
+    }
+    return { group: 'Platform', label: 'Overview' };
+  })();
+  const initials = (username || 'U').slice(0, 2).toUpperCase();
+
+  return (
       <LoginPage
         onAuthenticated={(u) => {
           setUsername(u);
@@ -134,6 +162,15 @@ export default function App() {
       />
     );
   }
+
+  const activeMeta = (() => {
+    for (const g of NAV_GROUPS) {
+      const found = g.items.find((i) => i.id === tab);
+      if (found) return { group: g.label, label: found.label };
+    }
+    return { group: 'Platform', label: 'Overview' };
+  })();
+  const initials = (username || 'U').slice(0, 2).toUpperCase();
 
   return (
     <div className="h-screen bg-slate-950 text-slate-100 flex overflow-hidden">
@@ -185,9 +222,14 @@ export default function App() {
         </nav>
 
         <div className="p-4 border-t border-slate-800/90 flex items-center justify-between gap-2">
-          <div className="min-w-0">
-            <div className="text-xs font-medium text-white truncate">{username}</div>
-            <div className="text-[11px] text-emerald-400">● Unsealed</div>
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-8 h-8 rounded-full bg-indigo-600 text-white text-xs font-semibold flex items-center justify-center shrink-0">
+              {initials}
+            </div>
+            <div className="min-w-0">
+              <div className="text-xs font-semibold text-white truncate">{username}</div>
+              <div className="text-[11px] text-emerald-400">● Unsealed</div>
+            </div>
           </div>
           <div className="flex items-center gap-1">
             <button
@@ -211,19 +253,23 @@ export default function App() {
         </div>
       </aside>
 
-      {/* Center Column: Scrollable Main Content + Persistent Bottom CLI Drawer */}
+      {/* Center Column: Clean Breadcrumb Header + Scrollable Main Content + Persistent Bottom CLI Drawer */}
       <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
-        {/* Slim Top Action Bar for Guide Toggle */}
-        {!guideOpen && (
-          <div className="px-6 pt-4 flex justify-end shrink-0">
+        <div className="px-7 py-3 border-b border-slate-800/80 flex items-center justify-between shrink-0 bg-slate-900/40">
+          <div className="flex items-center gap-1.5 text-xs text-slate-400">
+            <span>{activeMeta.group}</span>
+            <ChevronRight className="w-3.5 h-3.5 opacity-60" />
+            <span className="font-medium text-white">{activeMeta.label}</span>
+          </div>
+          {!guideOpen && (
             <button
               onClick={() => setGuideOpen(true)}
-              className="px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-800 hover:border-indigo-500/40 text-xs text-indigo-300 flex items-center gap-1.5"
+              className="px-3 py-1 rounded-lg bg-slate-900 border border-slate-800 hover:border-indigo-500/40 text-xs text-indigo-300 flex items-center gap-1.5"
             >
               <BookOpen className="w-3.5 h-3.5" /> Show Guide
             </button>
-          </div>
-        )}
+          )}
+        </div>
 
         <main className="flex-1 min-w-0 p-7 overflow-y-auto">
           <div className="max-w-6xl mx-auto">

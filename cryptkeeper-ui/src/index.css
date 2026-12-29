@@ -10,8 +10,20 @@
   }
 
   code,
-  pre,
+  pre {
+    font-family: 'SF Mono', 'Menlo', 'Monaco', 'Consolas', ui-monospace, monospace;
+  }
+
+  /* Keep UI labels, IDs, and badges clean sans-serif like Smallstep; reserve mono for terminal & code blocks */
   .font-mono {
+    font-family: inherit;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .cli-drawer-dark .font-mono,
+  pre.font-mono,
+  code.font-mono,
+  textarea.font-mono {
     font-family: 'SF Mono', 'Menlo', 'Monaco', 'Consolas', ui-monospace, monospace;
   }
 }
@@ -38,6 +50,7 @@ html.light .bg-slate-900\/70,
 html.light .bg-slate-900\/60,
 html.light .bg-slate-900\/50 {
   background-color: #ffffff !important;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
 }
 
 html.light .bg-slate-800,

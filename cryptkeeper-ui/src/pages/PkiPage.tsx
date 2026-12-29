@@ -419,8 +419,60 @@ export const PkiPage: React.FC = () => {
           Stored Intermediate / Subordinate CAs ({intermediates.length})
         </h3>
         {intermediates.length === 0 ? (
-          <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-10 text-center text-sm text-slate-500">
-            No Intermediate CAs configured yet. Generate a Sub-CA CSR to sign with your external Root CA, import an existing signed Sub-CA, or click <strong>Quick Dev Sub-CA</strong>.
+          <div className="bg-slate-900/70 border border-slate-800 rounded-2xl p-6 grid grid-cols-1 lg:grid-cols-12 gap-6">
+            <div className="lg:col-span-4 space-y-4 border-b lg:border-b-0 lg:border-r border-slate-800 pb-4 lg:pb-0 lg:pr-6">
+              <div className="flex items-start gap-3">
+                <span className="w-6 h-6 rounded-full bg-indigo-600 text-white text-xs font-semibold flex items-center justify-center shrink-0">1</span>
+                <div>
+                  <div className="text-sm font-semibold text-white">Select Workflow</div>
+                  <p className="text-xs text-slate-400 mt-0.5">Choose how your Intermediate CA will be anchored to a Root CA.</p>
+                </div>
+              </div>
+              <div className="flex items-start gap-3 opacity-60">
+                <span className="w-6 h-6 rounded-full bg-slate-800 text-slate-300 text-xs font-semibold flex items-center justify-center shrink-0">2</span>
+                <div>
+                  <div className="text-sm font-medium text-slate-300">Activate Intermediate CA</div>
+                  <p className="text-xs text-slate-500 mt-0.5">Sign CSR offline or spin up a quick dev authority.</p>
+                </div>
+              </div>
+              <div className="flex items-start gap-3 opacity-60">
+                <span className="w-6 h-6 rounded-full bg-slate-800 text-slate-300 text-xs font-semibold flex items-center justify-center shrink-0">3</span>
+                <div>
+                  <div className="text-sm font-medium text-slate-300">Issue PQC Hybrid &amp; KMIP Certs</div>
+                  <p className="text-xs text-slate-500 mt-0.5">Issue mTLS, code-signing, or ACME v2 certificates.</p>
+                </div>
+              </div>
+            </div>
+
+            <div className="lg:col-span-8 space-y-4">
+              <h3 className="text-base font-semibold text-white">Authority Quickstart</h3>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <button
+                  onClick={() => setPanel('csr')}
+                  className="p-5 rounded-xl bg-slate-950/60 border border-slate-800 hover:border-indigo-500/50 text-left transition space-y-2"
+                >
+                  <div className="text-sm font-semibold text-white">Offline Root CSR (Production)</div>
+                  <p className="text-xs text-slate-400 leading-relaxed">
+                    Generate an Intermediate CA keypair inside CryptKeeper, export the CSR, and sign it with your air-gapped Root CA.
+                  </p>
+                </button>
+                <button
+                  onClick={() => setPanel('import')}
+                  className="p-5 rounded-xl bg-slate-950/60 border border-slate-800 hover:border-indigo-500/50 text-left transition space-y-2"
+                >
+                  <div className="text-sm font-semibold text-white">Import Existing Sub-CA</div>
+                  <p className="text-xs text-slate-400 leading-relaxed">
+                    Bring an already-signed Intermediate CA certificate, private key, and chain into CryptKeeper.
+                  </p>
+                </button>
+              </div>
+              <button
+                onClick={handleQuickDev}
+                className="text-xs font-semibold text-indigo-400 hover:text-indigo-300 flex items-center gap-1.5 pt-1"
+              >
+                → Get Started with a Quick Dev Authority (auto-signed for local testing)
+              </button>
+            </div>
           </div>
         ) : (
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
