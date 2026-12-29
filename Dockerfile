@@ -1,28 +1,21 @@
 # syntax=docker/dockerfile:1
 
-FROM golang:1.22.3-alpine as builder
-
+FROM golang:1.25-alpine AS builder
 WORKDIR /app
 
-COPY . .
-
+COPY go.mod go.sum ./
 RUN go mod download
-RUN go build -o /cryptkeeper-app
 
-FROM alpine:latest
+COPY . .
+RUN CGO_ENABLED=0 go build -o /cryptkeeper ./cmd/cryptkeeper
 
-WORKDIR /root/
+FROM alpine:3.21
+RUN apk --no-cache add ca-certificates
+WORKDIR /app
 
-COPY config.yaml /config.yaml
-COPY master.key /master.key
+COPY --from=builder /cryptkeeper /app/cryptkeeper
+COPY config.yaml /app/config.yaml
 
-# Install wait-for-it script
-COPY scripts/wait-for-it.sh /wait-for-it.sh
-RUN chmod +x /wait-for-it.sh
+EXPOSE 8000 5696 50051
 
-COPY --from=builder /cryptkeeper-app .
-
-EXPOSE 8000
-
-CMD ["./cryptkeeper-app"]
-# CMD ["/wait-for-it.sh", "postgres:5432", "--", "/cryptkeeper-app"]
+CMD ["/app/cryptkeeper"]

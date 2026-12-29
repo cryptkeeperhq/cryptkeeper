@@ -170,23 +170,27 @@ func (t *Tink) DecryptSecretValue(encryptedDEK, encryptedValue []byte, pathKeyHa
 	return string(plainText), err
 }
 
-// Read the master key data from the file
+// Read the master key data from master.key (auto-generating one on first boot if absent)
 func getTinkMasterKey() (*keyset.Handle, error) {
 	masterKeyPath := "master.key"
 	masterKeyData, err := LoadMasterKeyFromFile(masterKeyPath)
 	if err != nil {
-		return nil, fmt.Errorf("failed to read master key from file: %v", err)
+		// Auto-generate a fresh AES-256-GCM Tink master keyset on first run
+		kh, genErr := keyset.NewHandle(aead.AES256GCMKeyTemplate())
+		if genErr != nil {
+			return nil, fmt.Errorf("failed to generate master key: %w", genErr)
+		}
+		var buf bytes.Buffer
+		if writeErr := insecurecleartextkeyset.Write(kh, keyset.NewBinaryWriter(&buf)); writeErr != nil {
+			return nil, fmt.Errorf("failed to serialize master key: %w", writeErr)
+		}
+		if saveErr := SaveMasterKeyToFile(buf.Bytes(), masterKeyPath); saveErr != nil {
+			return nil, fmt.Errorf("failed to save master key: %w", saveErr)
+		}
+		return kh, nil
 	}
 
-	// Decode the base64 encoded keyset data
-	// decodedKeyset, err := base64.StdEncoding.DecodeString(string(masterKeyData))
-	// if err != nil {
-	// 	return nil, fmt.Errorf("failed to decode master key data: %v", err)
-	// }
-
-	// Deserialize the decrypted DEK into a Tink keyset
 	ksReader := keyset.NewBinaryReader(bytes.NewReader(masterKeyData))
-
 	return insecurecleartextkeyset.Read(ksReader)
 }
 

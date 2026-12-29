@@ -5,23 +5,24 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"os"
 	"time"
 
 	"github.com/cryptkeeperhq/cryptkeeper/config"
+	"github.com/cryptkeeperhq/cryptkeeper/internal/cluster"
 	"github.com/cryptkeeperhq/cryptkeeper/internal/crypt"
 	"github.com/cryptkeeperhq/cryptkeeper/internal/db"
-	"github.com/cryptkeeperhq/cryptkeeper/internal/messaging"
+	"github.com/cryptkeeperhq/cryptkeeper/internal/kmip"
+	"github.com/cryptkeeperhq/cryptkeeper/internal/kms"
+	"github.com/cryptkeeperhq/cryptkeeper/internal/kms/backends"
+	"github.com/cryptkeeperhq/cryptkeeper/internal/models"
+	"github.com/cryptkeeperhq/cryptkeeper/internal/pki"
+	"github.com/cryptkeeperhq/cryptkeeper/internal/sync"
+	"github.com/cryptkeeperhq/cryptkeeper/internal/transform"
+	"github.com/cryptkeeperhq/cryptkeeper/internal/wal"
 	"github.com/go-pg/pg/v10"
 	"github.com/gorilla/mux"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
-
-	// "github.com/cryptkeeperhq/cryptkeeper/internal/kafka"
-	"github.com/cryptkeeperhq/cryptkeeper/internal/keycloak"
-	"github.com/cryptkeeperhq/cryptkeeper/internal/messaging/channel"
-	"github.com/cryptkeeperhq/cryptkeeper/internal/messaging/kafka"
-	"github.com/cryptkeeperhq/cryptkeeper/internal/messaging/mhandlers"
-	"github.com/cryptkeeperhq/cryptkeeper/internal/models"
-	// "github.com/cryptkeeperhq/cryptkeeper/internal/scheduler"
 )
 
 const (
@@ -33,83 +34,18 @@ const (
 	AccessLevelOwner  = "owner"
 )
 
-var (
-	policyTopic = "policy_updates"
-	secretTopic = "secret_updates"
-)
-
 type Handler struct {
-	DB        *pg.DB
-	Config    config.Config
-	CryptoOps crypt.CryptographicOperations
-	// Z         zanzibar.Zanzibar
-	Producer messaging.Producer
-	Consumer messaging.Consumer
-	KAuth    *keycloak.KAuth
-	JWTKey   []byte
-	// Scheduler *scheduler.Scheduler
-}
-
-func setupMessaging(config *config.Config, db *pg.DB) (messaging.Producer, messaging.Consumer) {
-	useKafka := config.Kafka.Enabled
-
-	var producer messaging.Producer
-	var consumer messaging.Consumer
-
-	handlers := map[string]messaging.MessageHandler{
-		"policy_updates": &mhandlers.PolicyUpdateHandler{DB: db},
-	}
-
-	if useKafka {
-		// Initialize Kafka producer and consumer
-		kafkaBrokers := []string{config.Kafka.Broker}
-		var err error
-		producer, err = kafka.NewKafkaProducer(kafkaBrokers)
-		if err != nil {
-			log.Fatalf("Failed to initialize Kafka producer: %v", err)
-		}
-
-		consumer, err = kafka.NewKafkaConsumer(kafkaBrokers, handlers)
-		if err != nil {
-			log.Fatalf("Failed to initialize Kafka consumer: %v", err)
-		}
-
-	} else {
-		// Initialize channel-based producer and consumer
-		prod := channel.NewChannelProducer()
-		producer = prod
-		consumer = channel.NewChannelConsumer(prod, handlers)
-	}
-
-	consumer.Consume([]string{policyTopic, secretTopic})
-	return producer, consumer
-}
-
-func setupZanzibar() {
-	// // Initialize SpiceDB Zanzibar
-	// zanzibarClient, err := zanzibar.NewZanzibar(config)
-	// if err != nil {
-	// 	log.Fatalf("Failed to create Zanzibar client: %v", err)
-	// }
-	// err = zanzibarClient.WriteSchema()
-	// if err != nil {
-	// 	log.Fatalf("Failed to create schema: %v", err)
-	// }
-	// config.Logger.Debug("Connected to Zanibar")
-
-	// // zanzibarClient.AddUserToGroup("dev_user", "devs")
-	// // err = zanzibarClient.AddPathGroupPermissions("/kv", "devs", []string{"list", "read", "create", "update", "delete", "rotate"})
-	// // if err != nil {
-	// // 	log.Println("Failed to create schema: %v", err)
-	// // }
-	// fmt.Println("+++++++++++++")
-	// zanzibarClient.VerifyGroupPermissions("/kv", "devs", "list")
-	// fmt.Println("+++++++++++++")
-	// zanzibarClient.VerifyGroupMembership("dev_user", "devs")
-	// fmt.Println("+++++++++++++")
-	// zanzibarClient.VerifyPathPermissions("/kv", "dev_user", "read")
-
-	// return
+	DB          *pg.DB
+	Config      config.Config
+	CryptoOps   crypt.CryptographicOperations
+	WAL         *wal.WAL
+	KMS         *kms.Service
+	PKI         *pki.Service
+	Transform   *transform.Service
+	SyncManager *sync.Manager
+	Cluster     cluster.Coordinator
+	KMIP        *kmip.Server
+	JWTKey      []byte
 }
 
 func Init(config *config.Config) *Handler {
@@ -126,22 +62,87 @@ func Init(config *config.Config) *Handler {
 	// defer db.Close()
 	config.Logger.Debug(fmt.Sprintf("Connected to database [%s] on [%s:%d]", config.Database.Name, config.Database.Host, config.Database.Port))
 
-	// Initialize Scheduler
-	// scheduler := scheduler.Init(db, cryptOps, config)
-	// scheduler.Start()
-	// config.Logger.Debug("Scheduler Running...")
-
-	var kAuth *keycloak.KAuth
-	if config.Auth.SSOEnabled {
-		kAuth, _ = keycloak.Init()
+	// Initialize encrypted Write-Ahead Log (WAL)
+	masterMaterial, readErr := os.ReadFile("master.key")
+	if readErr != nil || len(masterMaterial) == 0 {
+		masterMaterial = []byte(config.Server.JWTKey)
 	}
 
-	producer, consumer := setupMessaging(config, db)
-	config.Logger.Debug("Messaging Initialized...")
+	var walLog *wal.WAL
+	if config.WAL.Enabled {
+		walKey := wal.DeriveKey(masterMaterial)
+		walLog, err = wal.Open(config.WAL.Dir, walKey)
+		if err != nil {
+			log.Fatalf("Failed to initialize WAL in %s: %v", config.WAL.Dir, err)
+		}
+		config.Logger.Info("Encrypted Write-Ahead Log initialized", "dir", config.WAL.Dir, "lsn", walLog.Status().CurrentLSN)
+	}
 
-	// Initialize API Handlers
-	// h := &Handler{DB: db, Config: *config, CryptoOps: cryptOps, Z: *zanzibarClient, Producer: *producer, JWTKey: []byte(config.Server.JWTKey), KAuth: kAuth}
-	h := &Handler{DB: db, Config: *config, CryptoOps: cryptOps, Producer: producer, Consumer: consumer, JWTKey: []byte(config.Server.JWTKey), KAuth: kAuth}
+	// Initialize Unified KMaaS + PQC Service
+	kmsSvc, err := kms.NewService(&kms.PostgresStore{DB: db}, walLog, kms.DeriveBarrierKey(masterMaterial))
+	if err != nil {
+		log.Fatalf("Failed to initialize KMS service: %v", err)
+	}
+
+	// Reload persisted custom Key Backends (SoftHSM, AWS KMS, Azure Key Vault/HSM, GCP KMS)
+	var savedBackends []models.KeyBackendRecord
+	if err := db.Model(&savedBackends).Select(); err == nil {
+		for _, rec := range savedBackends {
+			cfgMap, decErr := kmsSvc.DecryptConfig(rec.EncryptedConfig)
+			if decErr != nil {
+				config.Logger.Warn("Failed to decrypt saved backend config", "backend", rec.Name, "error", decErr)
+				continue
+			}
+			if _, regErr := kmsSvc.Registry().RegisterFromConfig(rec.ID, rec.Name, backends.BackendType(rec.Type), rec.Description, rec.TenantID, cfgMap); regErr != nil {
+				config.Logger.Warn("Failed to register saved backend", "backend", rec.Name, "error", regErr)
+			}
+		}
+	}
+
+	// Initialize PKI Engine (External Root -> Signed Intermediate CAs -> Leaf Issuance & CRL)
+	pkiSvc, err := pki.NewService(&pki.PostgresStore{DB: db}, walLog, pki.DerivePKIBarrierKey(masterMaterial))
+	if err != nil {
+		log.Fatalf("Failed to initialize PKI service: %v", err)
+	}
+
+	// Initialize Transform Engine (FPE, Masking, Tokenization built on KMS keys)
+	transformSvc := transform.NewService(&transform.PostgresStore{DB: db}, kmsSvc, walLog)
+
+	// Initialize Pluggable Cluster Coordinator (PostgreSQL Leases + LISTEN/NOTIFY)
+	coord := cluster.NewPostgresCoordinator(db, fmt.Sprintf("%s:%d", config.Server.Host, config.Server.Port), config.Logger)
+	if err := coord.Start(); err != nil {
+		config.Logger.Warn("Cluster coordinator start failed (continuing standalone)", "error", err)
+	}
+	// Reload custom KMS backends automatically when another node broadcasts a change
+	coord.Subscribe(func(ev cluster.Event) {
+		if ev.Type == "backend_reload" {
+			var recs []models.KeyBackendRecord
+			if err := db.Model(&recs).Select(); err == nil {
+				for _, rec := range recs {
+					if cfgMap, decErr := kmsSvc.DecryptConfig(rec.EncryptedConfig); decErr == nil {
+						_, _ = kmsSvc.Registry().RegisterFromConfig(rec.ID, rec.Name, backends.BackendType(rec.Type), rec.Description, rec.TenantID, cfgMap)
+					}
+				}
+			}
+		}
+	})
+
+	// Initialize Event-Driven External Secrets Sync Manager (leader-only 5m reconciliation loop)
+	syncMgr := sync.NewManager(db, kmsSvc, cryptOps, walLog, config.Logger)
+	syncMgr.SetLeaderCheck(coord.IsLeader)
+
+	// Initialize OASIS KMIP 1.4/2.1 Server
+	var kmipServer *kmip.Server
+	if config.KMIP.Enabled {
+		kmipServer = kmip.NewServer(kmip.ServerConfig{
+			Addr:     fmt.Sprintf("%s:%d", config.KMIP.Host, config.KMIP.Port),
+			CertFile: config.KMIP.CertFile,
+			KeyFile:  config.KMIP.KeyFile,
+			CAFile:   config.KMIP.CaFile,
+		}, kmsSvc, walLog, config.Logger)
+	}
+
+	h := &Handler{DB: db, Config: *config, CryptoOps: cryptOps, WAL: walLog, KMS: kmsSvc, PKI: pkiSvc, Transform: transformSvc, SyncManager: syncMgr, Cluster: coord, KMIP: kmipServer, JWTKey: []byte(config.Server.JWTKey)}
 	return h
 }
 
@@ -199,12 +200,13 @@ func (h *Handler) NewHandler() *mux.Router {
 	r := mux.NewRouter()
 
 	r.Handle("/metrics", promhttp.Handler())
+	r.HandleFunc("/healthz", h.Healthz).Methods("GET")
+	r.HandleFunc("/readyz", h.Readyz).Methods("GET")
 
 	router := r.PathPrefix("/api").Subrouter()
 
 	// Unauthenticated Routers
 	router.HandleFunc("/register", h.RegisterUser).Methods("POST")
-	router.HandleFunc("/auth/keycloak", h.AuthKeycloak).Methods("POST")
 	router.HandleFunc("/auth/user", h.AuthenticateUser).Methods("POST")
 	router.HandleFunc("/auth/role", h.AuthenticateAppRole).Methods("POST")
 	router.Handle("/access-shared-link/{linkID}", http.HandlerFunc(h.AccessSharedLink)).Methods("GET")
@@ -226,13 +228,6 @@ func (h *Handler) NewHandler() *mux.Router {
 	authRouter := router.PathPrefix("").Subrouter()
 	authRouter.Use(h.Authenticate)
 
-	workflowRouter := authRouter.PathPrefix("/workflows").Subrouter()
-	workflowRouter.HandleFunc("", http.HandlerFunc(h.GetWorkflows)).Methods("GET")
-	workflowRouter.HandleFunc("", http.HandlerFunc(h.SaveOrCreateWorkflow)).Methods("POST")
-	workflowRouter.Handle("/workflow/{id}", http.HandlerFunc(h.GetWorkflow)).Methods("GET")
-	workflowRouter.HandleFunc("/events", h.GetEvents).Methods("GET")
-	workflowRouter.HandleFunc("/execute", h.ExecuteWorkflow).Methods("POST")
-
 	sealUnsealRouter := authRouter.PathPrefix("/admin").Subrouter()
 	sealUnsealRouter.Handle("/seal/status", http.HandlerFunc(h.SealStatusHandler)).Methods("GET")
 	sealUnsealRouter.Handle("/seal", http.HandlerFunc(h.SealHandler)).Methods("POST")
@@ -248,6 +243,71 @@ func (h *Handler) NewHandler() *mux.Router {
 	authRouter.Handle("/notifications", http.HandlerFunc(h.GetNotifications)).Methods("GET")
 	authRouter.Handle("/audit-logs", http.HandlerFunc(h.GetAuditLogs)).Methods("GET")
 	authRouter.Handle("/search-secrets", http.HandlerFunc(h.SearchSecrets)).Methods("GET")
+
+	// Write-Ahead Log (WAL), KMIP & Cluster HA endpoints
+	walRouter := authRouter.PathPrefix("/wal").Subrouter()
+	walRouter.Handle("/status", http.HandlerFunc(h.GetWALStatus)).Methods("GET")
+	walRouter.Handle("/verify", http.HandlerFunc(h.VerifyWAL)).Methods("POST")
+	authRouter.Handle("/kmip/status", http.HandlerFunc(h.GetKMIPStatus)).Methods("GET")
+	authRouter.Handle("/cluster/status", http.HandlerFunc(h.GetClusterStatus)).Methods("GET")
+
+	// Unified KMaaS + Post-Quantum Cryptography (PQC) endpoints
+	kmsRouter := authRouter.PathPrefix("/kms").Subrouter()
+	kmsRouter.Handle("/algorithms", http.HandlerFunc(h.ListKMSAlgorithms)).Methods("GET")
+	kmsRouter.Handle("/backends/catalog", http.HandlerFunc(h.ListBackendCatalog)).Methods("GET")
+	kmsRouter.Handle("/backends", http.HandlerFunc(h.ListBackends)).Methods("GET")
+	kmsRouter.Handle("/backends", http.HandlerFunc(h.CreateBackend)).Methods("POST")
+	kmsRouter.Handle("/backends/{id}/test", http.HandlerFunc(h.TestBackend)).Methods("POST")
+	kmsRouter.Handle("/backends/{id}", http.HandlerFunc(h.DeleteBackend)).Methods("DELETE")
+	kmsRouter.Handle("/keys", http.HandlerFunc(h.ListKMSKeys)).Methods("GET")
+	kmsRouter.Handle("/keys", http.HandlerFunc(h.CreateKMSKey)).Methods("POST")
+	kmsRouter.Handle("/keys/import", http.HandlerFunc(h.ImportKMSKey)).Methods("POST")
+	kmsRouter.Handle("/keys/{id}", http.HandlerFunc(h.GetKMSKey)).Methods("GET")
+	kmsRouter.Handle("/keys/{id}/public", http.HandlerFunc(h.GetKMSPublicKey)).Methods("GET")
+	kmsRouter.Handle("/keys/{id}/rotate", http.HandlerFunc(h.RotateKMSKey)).Methods("POST")
+	kmsRouter.Handle("/keys/{id}/state", http.HandlerFunc(h.UpdateKMSKeyState)).Methods("PUT")
+	kmsRouter.Handle("/keys/{id}/encrypt", http.HandlerFunc(h.KMSEncrypt)).Methods("POST")
+	kmsRouter.Handle("/keys/{id}/decrypt", http.HandlerFunc(h.KMSDecrypt)).Methods("POST")
+	kmsRouter.Handle("/keys/{id}/encapsulate", http.HandlerFunc(h.KMSEncapsulate)).Methods("POST")
+	kmsRouter.Handle("/keys/{id}/decapsulate", http.HandlerFunc(h.KMSDecapsulate)).Methods("POST")
+	kmsRouter.Handle("/keys/{id}/sign", http.HandlerFunc(h.KMSSign)).Methods("POST")
+	kmsRouter.Handle("/keys/{id}/verify", http.HandlerFunc(h.KMSVerify)).Methods("POST")
+
+	// Unified Tenant RBAC & Machine Service Tokens
+	accessRouter := authRouter.PathPrefix("/access").Subrouter()
+	accessRouter.Handle("/roles", http.HandlerFunc(h.ListRoles)).Methods("GET")
+	accessRouter.Handle("/bindings", http.HandlerFunc(h.ListRoleBindings)).Methods("GET")
+	accessRouter.Handle("/bindings", http.HandlerFunc(h.CreateRoleBinding)).Methods("POST")
+	accessRouter.Handle("/bindings/{id}", http.HandlerFunc(h.DeleteRoleBinding)).Methods("DELETE")
+	accessRouter.Handle("/tokens", http.HandlerFunc(h.ListServiceTokens)).Methods("GET")
+	accessRouter.Handle("/tokens", http.HandlerFunc(h.CreateServiceToken)).Methods("POST")
+	accessRouter.Handle("/tokens/{id}", http.HandlerFunc(h.RevokeServiceToken)).Methods("DELETE")
+
+	// Multi-Tenant Management
+	tenantsRouter := authRouter.PathPrefix("/tenants").Subrouter()
+	tenantsRouter.Handle("", http.HandlerFunc(h.ListTenants)).Methods("GET")
+	tenantsRouter.Handle("", http.HandlerFunc(h.CreateTenant)).Methods("POST")
+
+	// Cloud EKM / HYOK (Hold Your Own Key) endpoints
+	ekmRouter := authRouter.PathPrefix("/ekm/v1/keys").Subrouter()
+	ekmRouter.Handle("/{id}/wrap", http.HandlerFunc(h.EKMWrap)).Methods("POST")
+	ekmRouter.Handle("/{id}/unwrap", http.HandlerFunc(h.EKMUnwrap)).Methods("POST")
+
+	// Transform Engine (FPE, Masking, Tokenization on top of KMS keys)
+	transformRouter := authRouter.PathPrefix("/transform").Subrouter()
+	transformRouter.Handle("/templates", http.HandlerFunc(h.ListTransformTemplates)).Methods("GET")
+	transformRouter.Handle("/transformations", http.HandlerFunc(h.ListTransformations)).Methods("GET")
+	transformRouter.Handle("/transformations", http.HandlerFunc(h.CreateTransformation)).Methods("POST")
+	transformRouter.Handle("/transformations/{id}", http.HandlerFunc(h.DeleteTransformation)).Methods("DELETE")
+	transformRouter.Handle("/encode", http.HandlerFunc(h.TransformEncode)).Methods("POST")
+	transformRouter.Handle("/decode", http.HandlerFunc(h.TransformDecode)).Methods("POST")
+
+	// Event-Driven External Secrets Sync
+	syncRouter := authRouter.PathPrefix("/sync").Subrouter()
+	syncRouter.Handle("/rules", http.HandlerFunc(h.ListSyncRules)).Methods("GET")
+	syncRouter.Handle("/rules", http.HandlerFunc(h.CreateSyncRule)).Methods("POST")
+	syncRouter.Handle("/rules/{id}", http.HandlerFunc(h.DeleteSyncRule)).Methods("DELETE")
+	syncRouter.Handle("/rules/{id}/trigger", http.HandlerFunc(h.TriggerSyncRule)).Methods("POST")
 
 	// User and Group management router
 	usersRouter := authRouter.PathPrefix("/users").Subrouter()
@@ -283,7 +343,6 @@ func (h *Handler) NewHandler() *mux.Router {
 	pathsRouter.Handle("", http.HandlerFunc(h.UpdatePath)).Methods("PUT")
 	pathsRouter.Handle("/{pathID}", http.HandlerFunc(h.GetPath)).Methods("GET")
 	pathsRouter.Handle("/{pathID}/permissions", http.HandlerFunc(h.GetPathPermissions)).Methods("GET")
-	pathsRouter.Handle("/{pathID}/policy", http.HandlerFunc(h.GetPathPolicy)).Methods("GET")
 	pathsRouter.Handle("/{pathID}/deleted", http.HandlerFunc(h.GetDeletedSecrets)).Methods("GET")
 	// secretsRouter.Handle("/restore", h.CheckPermission(AccessLevelDelete, http.HandlerFunc(h.RestoreDeletedSecret))).Methods("POST")
 	pathsRouter.Handle("/{pathID}/deleted/{secretID}/restore", http.HandlerFunc(h.RestoreDeletedSecret)).Methods("POST")
@@ -313,14 +372,21 @@ func (h *Handler) NewHandler() *mux.Router {
 	approvalRequestRouter.Handle("/approve", h.CheckPermission(AccessLevelCreate, http.HandlerFunc(h.ApproveRequest))).Methods("POST")
 	approvalRequestRouter.Handle("/reject", h.CheckPermission(AccessLevelCreate, http.HandlerFunc(h.RejectRequest))).Methods("POST")
 
-	// Path Policies Router
-	policiesRouter := authRouter.PathPrefix("/policies").Subrouter()
-	policiesRouter.Handle("", http.HandlerFunc(h.GetPolicies)).Methods("GET")
-	policiesRouter.Handle("", http.HandlerFunc(h.SavePolicy)).Methods("POST")
-	policiesRouter.HandleFunc("/{id}", h.DeletePolicy).Methods("DELETE")
-	policiesRouter.HandleFunc("/audit-logs", h.GetPolicyAuditLogs).Methods("GET")
+	// PKI v2 Engine (External Root -> Signed Intermediates -> KMIP/mTLS/Code-Signing/TLS Issuance & CRL)
+	pkiV2Router := authRouter.PathPrefix("/pki/v2").Subrouter()
+	pkiV2Router.Handle("/profiles", http.HandlerFunc(h.ListPKIProfiles)).Methods("GET")
+	pkiV2Router.Handle("/intermediates", http.HandlerFunc(h.ListIntermediates)).Methods("GET")
+	pkiV2Router.Handle("/intermediates/csr", http.HandlerFunc(h.GenerateIntermediateCSR)).Methods("POST")
+	pkiV2Router.Handle("/intermediates/import", http.HandlerFunc(h.ImportIntermediate)).Methods("POST")
+	pkiV2Router.Handle("/intermediates/dev", http.HandlerFunc(h.CreateDevIntermediate)).Methods("POST")
+	pkiV2Router.Handle("/intermediates/{id}/activate", http.HandlerFunc(h.ActivateIntermediate)).Methods("POST")
+	pkiV2Router.Handle("/intermediates/{id}/chain", http.HandlerFunc(h.DownloadIntermediateChain)).Methods("GET")
+	pkiV2Router.Handle("/intermediates/{id}/crl", http.HandlerFunc(h.DownloadIntermediateCRL)).Methods("GET")
+	pkiV2Router.Handle("/certificates", http.HandlerFunc(h.ListIssuedCertificates)).Methods("GET")
+	pkiV2Router.Handle("/certificates/issue", http.HandlerFunc(h.IssuePKICertificate)).Methods("POST")
+	pkiV2Router.Handle("/certificates/{id}/revoke", http.HandlerFunc(h.RevokePKICertificate)).Methods("POST")
 
-	// PKI Router
+	// PKI Router (legacy)
 	pkiRouter := authRouter.PathPrefix("/pki").Subrouter()
 	// Get called from Secret Details page
 	pkiRouter.Handle("/download-certificate", http.HandlerFunc(h.DownloadCertificate)).Methods("GET")
@@ -344,6 +410,12 @@ func (h *Handler) NewHandler() *mux.Router {
 
 // TODO: change this to userName and make things easier
 func (h *Handler) logAction(username string, action string, secretID *string, details map[string]interface{}) error {
+	resource := action
+	if secretID != nil && *secretID != "" {
+		resource = *secretID
+	}
+	h.recordWAL(action, resource, username, details)
+
 	logEntry := models.AuditLog{
 		Username:  username,
 		Action:    action,

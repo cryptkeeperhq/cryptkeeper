@@ -19,6 +19,7 @@ import (
 	"github.com/go-pg/pg/v10"
 	"github.com/google/uuid"
 	"github.com/gorilla/mux"
+	"golang.org/x/crypto/bcrypt"
 	"software.sslmate.com/src/go-pkcs12"
 )
 
@@ -226,26 +227,20 @@ func (h *Handler) CreateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	err := h.KAuth.CreateUser(user)
-
+	user.ID = uuid.New().String()
+	hashedPassword, err := bcrypt.GenerateFromPassword([]byte(user.Password), bcrypt.DefaultCost)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	user.Password = string(hashedPassword)
+	user.CreatedAt = time.Now()
 
-	// hashedPassword, err := bcrypt.GenerateFromPassword([]byte(user.Password), bcrypt.DefaultCost)
-	// if err != nil {
-	// 	http.Error(w, err.Error(), http.StatusInternalServerError)
-	// 	return
-	// }
-	// user.Password = string(hashedPassword)
-	// user.CreatedAt = time.Now()
-
-	// _, err = h.DB.Model(&user).Insert()
-	// if err != nil {
-	// 	http.Error(w, err.Error(), http.StatusInternalServerError)
-	// 	return
-	// }
+	_, err = h.DB.Model(&user).Insert()
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
 
 	w.WriteHeader(http.StatusCreated)
 }
@@ -257,29 +252,16 @@ func (h *Handler) CreateGroup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if h.Config.Auth.SSOEnabled {
-		err := h.KAuth.CreateGroup(group.Name)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-	} else {
-		group.ID = uuid.New().String()
-		group.CreatedAt = time.Now()
-		_, err := h.DB.Model(&group).Insert()
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
+	group.ID = uuid.New().String()
+	group.CreatedAt = time.Now()
+	_, err := h.DB.Model(&group).Insert()
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
 	}
 
 	w.WriteHeader(http.StatusCreated)
 }
-
-// type KUserGroup struct {
-// 	UserID  string `json:"user_id"`
-// 	GroupID string `json:"group_id"`
-// }
 
 func (h *Handler) AddUserToGroup(w http.ResponseWriter, r *http.Request) {
 	var userGroup models.UserGroup
@@ -288,55 +270,23 @@ func (h *Handler) AddUserToGroup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if h.Config.Auth.SSOEnabled {
-		err := h.KAuth.AddUserToGroup(userGroup.UserID, userGroup.GroupID)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-	} else {
-		_, err := h.DB.Model(&userGroup).Insert()
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-
-		// var g models.Group
-		// h.DB.Model(&g).Where("id = ?", userGroup.GroupID).First()
-
-		// var u models.User
-		// h.DB.Model(&u).Where("id = ?", userGroup.UserID).First()
-
-		// h.Z.AddUserToGroup(u.Username, g.Name)
-
+	_, err := h.DB.Model(&userGroup).Insert()
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
 	}
 
 	w.WriteHeader(http.StatusCreated)
 }
 
 func (h *Handler) RemoveUserFromGroup(w http.ResponseWriter, r *http.Request) {
-	// var userGroup models.UserGroup
-	// if err := json.NewDecoder(r.Body).Decode(&userGroup); err != nil {
-	// 	http.Error(w, err.Error(), http.StatusBadRequest)
-	// 	return
-	// }
-
-	// _, err := h.DB.Model(&userGroup).Where("user_id = ? AND group_id = ?", userGroup.UserID, userGroup.GroupID).Delete()
-	// if err != nil {
-	// 	http.Error(w, err.Error(), http.StatusInternalServerError)
-	// 	return
-	// }
-
 	var userGroup models.UserGroup
 	if err := json.NewDecoder(r.Body).Decode(&userGroup); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 
-	// vars := mux.Vars(r)
-	// userID := vars["userID"]
-
-	err := h.KAuth.RemoveUserFromGroup(userGroup.UserID, userGroup.GroupID)
+	_, err := h.DB.Model(&userGroup).Where("user_id = ? AND group_id = ?", userGroup.UserID, userGroup.GroupID).Delete()
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -346,18 +296,6 @@ func (h *Handler) RemoveUserFromGroup(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) ListUsers(w http.ResponseWriter, r *http.Request) {
-
-	if h.Config.Auth.SSOEnabled {
-		users, err := h.KAuth.GetUsers("")
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(users)
-		return
-	}
-
 	var users []models.User
 	err := h.DB.Model(&users).Select()
 	if err != nil {
@@ -368,17 +306,6 @@ func (h *Handler) ListUsers(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) ListGroups(w http.ResponseWriter, r *http.Request) {
-
-	if h.Config.Auth.SSOEnabled {
-		groups, err := h.KAuth.GetGroups("")
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(groups)
-	}
-
 	var groups []models.Group
 	err := h.DB.Model(&groups).Select()
 	if err != nil {
@@ -395,31 +322,15 @@ func (h *Handler) ListGroupUsers(w http.ResponseWriter, r *http.Request) {
 	groupID := vars["groupID"]
 
 	var users []models.User
-
-	if h.Config.Auth.SSOEnabled {
-		kUsers, err := h.KAuth.GetUsers(groupID)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		for _, user := range kUsers {
-			users = append(users, models.User{
-				ID:       *user.ID,
-				Username: *user.Username,
-			})
-		}
-	} else {
-		err := h.DB.Model(&users).Distinct().
-			Column("u.id", "u.username", "u.created_at").
-			TableExpr("users AS u").
-			Join("JOIN user_groups AS ug ON ug.user_id = u.id").
-			Where("ug.group_id = ?", groupID).
-			Select()
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-
+	err := h.DB.Model(&users).Distinct().
+		Column("u.id", "u.username", "u.created_at").
+		TableExpr("users AS u").
+		Join("JOIN user_groups AS ug ON ug.user_id = u.id").
+		Where("ug.group_id = ?", groupID).
+		Select()
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
 	}
 
 	w.Header().Set("Content-Type", "application/json")
@@ -431,31 +342,15 @@ func (h *Handler) ListUserGroups(w http.ResponseWriter, r *http.Request) {
 	userID := vars["userID"]
 
 	var groups []models.Group
-
-	if h.Config.Auth.SSOEnabled {
-		kGroups, err := h.KAuth.GetGroups(userID)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-
-		for _, group := range kGroups {
-			groups = append(groups, models.Group{
-				ID:   *group.ID,
-				Name: *group.Name,
-			})
-		}
-	} else {
-		err := h.DB.Model(&groups).Distinct().
-			Column("g.id", "g.name", "g.created_at").
-			TableExpr("groups AS g").
-			Join("JOIN user_groups AS ug ON ug.group_id = g.id").
-			Where("ug.user_id = ?", userID).
-			Select()
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
+	err := h.DB.Model(&groups).Distinct().
+		Column("g.id", "g.name", "g.created_at").
+		TableExpr("groups AS g").
+		Join("JOIN user_groups AS ug ON ug.group_id = g.id").
+		Where("ug.user_id = ?", userID).
+		Select()
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
 	}
 
 	w.Header().Set("Content-Type", "application/json")

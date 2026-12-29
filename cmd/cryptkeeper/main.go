@@ -95,6 +95,13 @@ func main() {
 		}
 	}()
 
+	// Start OASIS KMIP 1.4/2.1 TLS/mTLS Server
+	if h.KMIP != nil {
+		if err := h.KMIP.Start(); err != nil {
+			log.Fatalf("Failed to start KMIP server: %v", err)
+		}
+	}
+
 	// gRPC Server setup
 	grpcServer := grpc.NewServer()
 	pb.RegisterTransitServiceServer(grpcServer, &TransitServer{handler: h})
@@ -123,6 +130,18 @@ func main() {
 	defer cancel()
 	if err := server.Shutdown(ctx); err != nil {
 		log.Fatalf("Server forced to shutdown: %v", err)
+	}
+	if h.SyncManager != nil {
+		h.SyncManager.Stop()
+	}
+	if h.Cluster != nil {
+		_ = h.Cluster.Stop()
+	}
+	if h.KMIP != nil {
+		_ = h.KMIP.Stop()
+	}
+	if h.WAL != nil {
+		_ = h.WAL.Close()
 	}
 
 	// h.Consumer.Close()

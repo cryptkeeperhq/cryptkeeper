@@ -9,12 +9,17 @@ tls:
   key_file: "./scripts/certs/server.key"
   ca: "./scripts/certs/ca.pem"
 
-auth:
-  sso_enabled: false
-  keycloak_url: "http://localhost:9999"
-  client_id: "apiClient"
-  client_secret: "4NZ9L23PRPEo51yZnclWCbXEyWU70rgU"
-  realm: "myrealm"
+kmip:
+  enabled: true
+  host: "localhost"
+  port: 5696
+  cert_file: "./scripts/certs/server.crt"
+  key_file: "./scripts/certs/server.key"
+  ca: "./scripts/certs/ca.pem"
+
+wal:
+  enabled: true
+  dir: "./data/wal"
 
 database:
   host: "localhost"
@@ -24,17 +29,8 @@ database:
   name: cryptkeeper
   sslmode: "disable"
 
-zanzibar:
-  enabled: false
-  api_key: "spicedbsecret"
-  endpoint: "localhost:50051"
-
-kafka:
-  enabled: false
-  broker: "localhost:9092"
-
 sync:
-  platform: ""  # or "aws", "azure"
+  platform: ""  # "vault", "aws", or "azure"
   vault:
     address: "http://127.0.0.1:8200"
     token: ""
@@ -47,4 +43,3 @@ sync:
     client_id: ""
     client_secret: ""
     key_vault_name: ""
-

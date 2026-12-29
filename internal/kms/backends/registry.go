@@ -1,0 +1,314 @@
+package backends
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync"
+	"time"
+)
+
+var (
+	ErrBackendNotFound = errors.New("backends: backend not found")
+)
+
+var allPQCAndClassical = []string{
+	"AES-256-GCM", "ChaCha20-Poly1305", "HMAC-SHA256",
+	"Ed25519", "ECDSA-P256", "ECDSA-P384", "RSA-2048", "RSA-4096",
+	"ML-KEM-768", "ML-KEM-1024", "X25519-ML-KEM-768", "ML-DSA-65", "ML-DSA-87",
+}
+
+// Catalog returns metadata and required config fields for every supported key storage backend type.
+func Catalog() []TypeSpec {
+	return []TypeSpec{
+		{
+			Type:        TypePostgres,
+			DisplayName: "PostgreSQL (Envelope-Encrypted)",
+			Category:    "Local",
+			Description: "Durable relational key storage protected by barrier AES-256-GCM + encrypted WAL.",
+			Capabilities: Capabilities{
+				PostQuantum:  true,
+				SupportsWrap: true,
+				Notes:        "Default persistent backend",
+				Algorithms:   allPQCAndClassical,
+			},
+		},
+		{
+			Type:        TypeMemory,
+			DisplayName: "In-Memory (Ephemeral RAM)",
+			Category:    "Local",
+			Description: "Zero-disk RAM-only storage for ephemeral keys, CI pipelines, and ultra-low latency.",
+			Capabilities: Capabilities{
+				PostQuantum:  true,
+				Ephemeral:    true,
+				SupportsWrap: true,
+				Notes:        "Keys vanish on process restart",
+				Algorithms:   allPQCAndClassical,
+			},
+		},
+		{
+			Type:        TypeSoftHSM,
+			DisplayName: "SoftHSM2 / PKCS#11 HSM",
+			Category:    "HSM",
+			Description: "Hardware or SoftHSM2 root-of-trust via PKCS#11 (Thales Luna, YubiHSM, CloudHSM, SoftHSM2).",
+			Capabilities: Capabilities{
+				HardwareBacked: true,
+				PostQuantum:    true,
+				SupportsWrap:   true,
+				Notes:          "HSM wraps KEKs for classical & PQC keys",
+				Algorithms:     allPQCAndClassical,
+			},
+			Fields: []ConfigField{
+				{Key: "module_path", Label: "PKCS#11 Library Path", Placeholder: "/opt/homebrew/lib/softhsm/libsofthsm2.so", Required: true},
+				{Key: "token_label", Label: "Token Label", Placeholder: "cryptkeeper-token", Required: true},
+				{Key: "pin", Label: "User PIN", Placeholder: "••••", Secret: true, Required: true},
+				{Key: "key_label", Label: "KEK Label", Placeholder: "master-kek"},
+			},
+		},
+		{
+			Type:        TypeAWSKMS,
+			DisplayName: "AWS KMS",
+			Category:    "Cloud KMS",
+			Description: "Use an AWS KMS Customer Managed Key (CMK) as Root of Trust via SigV4 API.",
+			Capabilities: Capabilities{
+				HardwareBacked: true,
+				PostQuantum:    true,
+				SupportsWrap:   true,
+				CloudExternal:  true,
+				Notes:          "AWS KMS wraps CryptKeeper KEKs (supports LocalStack via custom endpoint)",
+				Algorithms:     allPQCAndClassical,
+			},
+			Fields: []ConfigField{
+				{Key: "region", Label: "AWS Region", Placeholder: "us-east-1", Required: true},
+				{Key: "key_id", Label: "KMS Key ID / ARN / Alias", Placeholder: "alias/cryptkeeper-root", Required: true},
+				{Key: "access_key_id", Label: "Access Key ID", Placeholder: "AKIA...", Required: true},
+				{Key: "secret_access_key", Label: "Secret Access Key", Placeholder: "••••••••", Secret: true, Required: true},
+				{Key: "endpoint", Label: "Custom Endpoint (Optional)", Placeholder: "http://localhost:4566"},
+			},
+		},
+		{
+			Type:        TypeAzureKMS,
+			DisplayName: "Azure Key Vault",
+			Category:    "Cloud KMS",
+			Description: "Azure Key Vault REST v7.4 integration for cloud-rooted key wrapping & BYOK.",
+			Capabilities: Capabilities{
+				HardwareBacked: true,
+				PostQuantum:    true,
+				SupportsWrap:   true,
+				CloudExternal:  true,
+				Notes:          "Wraps CryptKeeper KEKs using Azure Key Vault RSA-OAEP-256",
+				Algorithms:     allPQCAndClassical,
+			},
+			Fields: []ConfigField{
+				{Key: "vault_url", Label: "Vault URL", Placeholder: "https://my-vault.vault.azure.net", Required: true},
+				{Key: "key_name", Label: "Key Name", Placeholder: "cryptkeeper-kek", Required: true},
+				{Key: "tenant_id", Label: "Entra Tenant ID", Placeholder: "00000000-0000-0000-0000-000000000000", Required: true},
+				{Key: "client_id", Label: "Client ID", Placeholder: "00000000-0000-0000-0000-000000000000", Required: true},
+				{Key: "client_secret", Label: "Client Secret", Placeholder: "••••••••", Secret: true, Required: true},
+			},
+		},
+		{
+			Type:        TypeAzureHSM,
+			DisplayName: "Azure Managed HSM",
+			Category:    "HSM",
+			Description: "FIPS 140-3 Level 3 single-tenant Azure Managed HSM root of trust.",
+			Capabilities: Capabilities{
+				HardwareBacked: true,
+				PostQuantum:    true,
+				SupportsWrap:   true,
+				CloudExternal:  true,
+				Notes:          "Dedicated FIPS 140-3 Level 3 HSM partition",
+				Algorithms:     allPQCAndClassical,
+			},
+			Fields: []ConfigField{
+				{Key: "vault_url", Label: "Managed HSM URL", Placeholder: "https://my-hsm.managedhsm.azure.net", Required: true},
+				{Key: "key_name", Label: "HSM Key Name", Placeholder: "cryptkeeper-hsm-kek", Required: true},
+				{Key: "tenant_id", Label: "Entra Tenant ID", Placeholder: "00000000-0000-0000-0000-000000000000", Required: true},
+				{Key: "client_id", Label: "Client ID", Placeholder: "00000000-0000-0000-0000-000000000000", Required: true},
+				{Key: "client_secret", Label: "Client Secret", Placeholder: "••••••••", Secret: true, Required: true},
+			},
+		},
+		{
+			Type:        TypeGCPKMS,
+			DisplayName: "Google Cloud KMS",
+			Category:    "Cloud KMS",
+			Description: "Google Cloud KMS / Cloud HSM integration via Cloud KMS v1 REST API.",
+			Capabilities: Capabilities{
+				HardwareBacked: true,
+				PostQuantum:    true,
+				SupportsWrap:   true,
+				CloudExternal:  true,
+				Notes:          "Protects CryptKeeper KEKs via GCP Cloud KMS / Cloud HSM",
+				Algorithms:     allPQCAndClassical,
+			},
+			Fields: []ConfigField{
+				{Key: "key_resource", Label: "CryptoKey Resource Name", Placeholder: "projects/my-proj/locations/global/keyRings/ck/cryptoKeys/root", Required: true},
+				{Key: "access_token", Label: "OAuth2 Access Token", Placeholder: "ya29...", Secret: true, Required: true},
+				{Key: "endpoint", Label: "Custom Endpoint (Optional)", Placeholder: "https://cloudkms.googleapis.com"},
+			},
+		},
+	}
+}
+
+func specForType(t BackendType) (TypeSpec, bool) {
+	for _, s := range Catalog() {
+		if s.Type == t {
+			return s, true
+		}
+	}
+	return TypeSpec{}, false
+}
+
+// Registry manages all active key storage & HSM/Cloud KMS providers.
+type Registry struct {
+	mu         sync.RWMutex
+	providers  map[string]Provider
+	defaultID  string
+	barrierKey []byte
+}
+
+// NewRegistry initializes the backend registry with built-in "postgres" (default) and "memory" backends.
+func NewRegistry(barrierKey []byte) (*Registry, error) {
+	r := &Registry{
+		providers:  make(map[string]Provider),
+		defaultID:  "postgres",
+		barrierKey: barrierKey,
+	}
+
+	now := time.Now().UTC()
+	pgSpec, _ := specForType(TypePostgres)
+	pgProv, err := NewLocalProvider(Info{
+		ID:           "postgres",
+		Name:         "Default PostgreSQL",
+		Type:         TypePostgres,
+		Description:  pgSpec.Description,
+		TenantID:     "default",
+		IsDefault:    true,
+		BuiltIn:      true,
+		Healthy:      true,
+		HealthMsg:    "Connected (envelope-encrypted + WAL)",
+		Capabilities: pgSpec.Capabilities,
+		CreatedAt:    now,
+	}, barrierKey)
+	if err != nil {
+		return nil, err
+	}
+
+	memSpec, _ := specForType(TypeMemory)
+	memProv, err := NewLocalProvider(Info{
+		ID:           "memory",
+		Name:         "Ephemeral In-Memory",
+		Type:         TypeMemory,
+		Description:  memSpec.Description,
+		TenantID:     "default",
+		IsDefault:    false,
+		BuiltIn:      true,
+		Healthy:      true,
+		HealthMsg:    "Ready (RAM-only ephemeral storage)",
+		Capabilities: memSpec.Capabilities,
+		CreatedAt:    now,
+	}, barrierKey)
+	if err != nil {
+		return nil, err
+	}
+
+	r.providers["postgres"] = pgProv
+	r.providers["memory"] = memProv
+	return r, nil
+}
+
+// RegisterFromConfig instantiates and registers a backend provider from configuration.
+func (r *Registry) RegisterFromConfig(id, name string, typ BackendType, desc, tenantID string, cfg map[string]string) (Provider, error) {
+	spec, ok := specForType(typ)
+	if !ok {
+		return nil, fmt.Errorf("backends: unsupported backend type %q", typ)
+	}
+	if tenantID == "" {
+		tenantID = "default"
+	}
+
+	info := Info{
+		ID:           id,
+		Name:         name,
+		Type:         typ,
+		Description:  desc,
+		TenantID:     tenantID,
+		BuiltIn:      false,
+		Capabilities: spec.Capabilities,
+		CreatedAt:    time.Now().UTC(),
+	}
+
+	var prov Provider
+	var err error
+	switch typ {
+	case TypeMemory, TypePostgres:
+		prov, err = NewLocalProvider(info, r.barrierKey)
+	case TypeSoftHSM:
+		prov, err = NewSoftHSMProvider(info, cfg, r.barrierKey)
+	case TypeAWSKMS:
+		prov, err = NewAWSKMSProvider(info, cfg)
+	case TypeAzureKMS, TypeAzureHSM:
+		prov, err = NewAzureProvider(info, cfg)
+	case TypeGCPKMS:
+		prov, err = NewGCPKMSProvider(info, cfg)
+	default:
+		return nil, fmt.Errorf("backends: unsupported backend type %q", typ)
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	r.mu.Lock()
+	r.providers[id] = prov
+	r.mu.Unlock()
+	return prov, nil
+}
+
+func (r *Registry) Get(id string) (Provider, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if id == "" {
+		id = r.defaultID
+	}
+	p, ok := r.providers[id]
+	if !ok {
+		return nil, fmt.Errorf("%w: %s", ErrBackendNotFound, id)
+	}
+	return p, nil
+}
+
+func (r *Registry) Delete(id string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	p, ok := r.providers[id]
+	if !ok {
+		return ErrBackendNotFound
+	}
+	if p.Info().BuiltIn {
+		return errors.New("backends: cannot delete built-in backend")
+	}
+	_ = p.Close()
+	delete(r.providers, id)
+	return nil
+}
+
+func (r *Registry) List() []Info {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := make([]Info, 0, len(r.providers))
+	for _, p := range r.providers {
+		out = append(out, p.Info())
+	}
+	return out
+}
+
+func (r *Registry) TestHealth(ctx context.Context, id string) (bool, string) {
+	p, err := r.Get(id)
+	if err != nil {
+		return false, err.Error()
+	}
+	if err := p.HealthCheck(ctx); err != nil {
+		return false, err.Error()
+	}
+	return true, "Healthy"
+}

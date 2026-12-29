@@ -1,6 +1,8 @@
 
 # dependencies
 cryptkeeper-ui/node_modules
+cryptkeeper-ui/dist/
+*.tsbuildinfo
 .DS_Store
 master.key
 keyfile.pem
@@ -11,3 +13,6 @@ cryptkeeper-cli
 *.key
 *.crt
 scripts/.srl
+scripts/certs/
+data/
+*.srl

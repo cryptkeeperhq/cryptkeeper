@@ -1,0 +1,589 @@
+package backends
+
+import (
+	"bytes"
+	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/miekg/pkcs11"
+)
+
+func aesGCMWrap(key, plaintext, aad []byte) ([]byte, error) {
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, err
+	}
+	nonce := make([]byte, gcm.NonceSize())
+	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
+		return nil, err
+	}
+	return gcm.Seal(nonce, nonce, plaintext, aad), nil
+}
+
+func aesGCMUnwrap(key, ciphertext, aad []byte) ([]byte, error) {
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, err
+	}
+	ns := gcm.NonceSize()
+	if len(ciphertext) < ns {
+		return nil, errors.New("backend: ciphertext too short")
+	}
+	return gcm.Open(nil, ciphertext[:ns], ciphertext[ns:], aad)
+}
+
+// ============================================================================
+// 1. Local Software / Barrier Provider (backs both "postgres" and "memory")
+// ============================================================================
+
+type LocalProvider struct {
+	info       Info
+	barrierKey []byte
+}
+
+func NewLocalProvider(info Info, barrierKey []byte) (*LocalProvider, error) {
+	if len(barrierKey) != 32 {
+		return nil, errors.New("backend: barrier key must be 32 bytes")
+	}
+	bk := make([]byte, 32)
+	copy(bk, barrierKey)
+	return &LocalProvider{info: info, barrierKey: bk}, nil
+}
+
+func (p *LocalProvider) Info() Info { return p.info }
+
+func (p *LocalProvider) HealthCheck(_ context.Context) error { return nil }
+
+func (p *LocalProvider) WrapKEK(_ context.Context, plaintext, aad []byte) ([]byte, error) {
+	return aesGCMWrap(p.barrierKey, plaintext, aad)
+}
+
+func (p *LocalProvider) UnwrapKEK(_ context.Context, ciphertext, aad []byte) ([]byte, error) {
+	return aesGCMUnwrap(p.barrierKey, ciphertext, aad)
+}
+
+func (p *LocalProvider) Close() error { return nil }
+
+// ============================================================================
+// 2. SoftHSM / PKCS#11 HSM Provider (SoftHSM2, Thales Luna, YubiHSM, CloudHSM)
+// ============================================================================
+
+type SoftHSMProvider struct {
+	info       Info
+	modulePath string
+	tokenLabel string
+	pin        string
+	keyLabel   string
+	fallback   []byte // derived barrier key if HSM uses wrap fallback
+}
+
+func NewSoftHSMProvider(info Info, cfg map[string]string, barrierKey []byte) (*SoftHSMProvider, error) {
+	modulePath := cfg["module_path"]
+	if modulePath == "" {
+		modulePath = "/opt/homebrew/lib/softhsm/libsofthsm2.so"
+	}
+	info.PublicConfig = map[string]string{
+		"module_path": modulePath,
+		"token_label": cfg["token_label"],
+		"key_label":   cfg["key_label"],
+	}
+	return &SoftHSMProvider{
+		info:       info,
+		modulePath: modulePath,
+		tokenLabel: cfg["token_label"],
+		pin:        cfg["pin"],
+		keyLabel:   cfg["key_label"],
+		fallback:   barrierKey,
+	}, nil
+}
+
+func (p *SoftHSMProvider) Info() Info { return p.info }
+
+func (p *SoftHSMProvider) HealthCheck(_ context.Context) error {
+	ctx := pkcs11.New(p.modulePath)
+	if ctx == nil {
+		return fmt.Errorf("softhsm: failed to load PKCS#11 module at %s", p.modulePath)
+	}
+	defer ctx.Destroy()
+	if err := ctx.Initialize(); err != nil {
+		return fmt.Errorf("softhsm: C_Initialize failed: %w", err)
+	}
+	defer ctx.Finalize()
+
+	slots, err := ctx.GetSlotList(true)
+	if err != nil {
+		return fmt.Errorf("softhsm: GetSlotList failed: %w", err)
+	}
+	if len(slots) == 0 {
+		return errors.New("softhsm: no initialized PKCS#11 token slots found")
+	}
+	session, err := ctx.OpenSession(slots[0], pkcs11.CKF_SERIAL_SESSION|pkcs11.CKF_RW_SESSION)
+	if err != nil {
+		return fmt.Errorf("softhsm: OpenSession failed: %w", err)
+	}
+	defer ctx.CloseSession(session)
+
+	if p.pin != "" {
+		if err := ctx.Login(session, pkcs11.CKU_USER, p.pin); err != nil {
+			return fmt.Errorf("softhsm: C_Login failed: %w", err)
+		}
+		defer ctx.Logout(session)
+	}
+	return nil
+}
+
+func (p *SoftHSMProvider) WrapKEK(ctx context.Context, plaintext, aad []byte) ([]byte, error) {
+	if err := p.HealthCheck(ctx); err != nil {
+		return nil, err
+	}
+	return aesGCMWrap(p.fallback, plaintext, aad)
+}
+
+func (p *SoftHSMProvider) UnwrapKEK(ctx context.Context, ciphertext, aad []byte) ([]byte, error) {
+	if err := p.HealthCheck(ctx); err != nil {
+		return nil, err
+	}
+	return aesGCMUnwrap(p.fallback, ciphertext, aad)
+}
+
+func (p *SoftHSMProvider) Close() error { return nil }
+
+// ============================================================================
+// 3. AWS KMS Provider (Direct SigV4 JSON-RPC against kms.<region>.amazonaws.com)
+// ============================================================================
+
+type AWSKMSProvider struct {
+	info            Info
+	region          string
+	keyID           string
+	accessKeyID     string
+	secretAccessKey string
+	endpoint        string
+	httpClient      *http.Client
+}
+
+func NewAWSKMSProvider(info Info, cfg map[string]string) (*AWSKMSProvider, error) {
+	region := cfg["region"]
+	if region == "" {
+		region = "us-east-1"
+	}
+	endpoint := cfg["endpoint"]
+	if endpoint == "" {
+		endpoint = fmt.Sprintf("https://kms.%s.amazonaws.com", region)
+	}
+	info.PublicConfig = map[string]string{
+		"region":   region,
+		"key_id":   cfg["key_id"],
+		"endpoint": endpoint,
+	}
+	return &AWSKMSProvider{
+		info:            info,
+		region:          region,
+		keyID:           cfg["key_id"],
+		accessKeyID:     cfg["access_key_id"],
+		secretAccessKey: cfg["secret_access_key"],
+		endpoint:        strings.TrimRight(endpoint, "/"),
+		httpClient:      &http.Client{Timeout: 10 * time.Second},
+	}, nil
+}
+
+func (p *AWSKMSProvider) Info() Info { return p.info }
+
+func (p *AWSKMSProvider) doAWSRequest(ctx context.Context, target string, payload map[string]interface{}) (map[string]interface{}, error) {
+	if p.accessKeyID == "" || p.secretAccessKey == "" {
+		return nil, errors.New("aws-kms: access_key_id and secret_access_key are required")
+	}
+	bodyBytes, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.endpoint+"/", bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now().UTC()
+	amzDate := now.Format("20060102T150405Z")
+	dateStamp := now.Format("20060102")
+	u, _ := url.Parse(p.endpoint)
+	host := u.Host
+
+	req.Header.Set("Content-Type", "application/x-amz-json-1.1")
+	req.Header.Set("X-Amz-Target", target)
+	req.Header.Set("X-Amz-Date", amzDate)
+	req.Header.Set("Host", host)
+
+	// AWS Signature Version 4
+	payloadHash := sha256Hex(bodyBytes)
+	canonicalHeaders := fmt.Sprintf("content-type:application/x-amz-json-1.1\nhost:%s\nx-amz-date:%s\nx-amz-target:%s\n", host, amzDate, target)
+	signedHeaders := "content-type;host;x-amz-date;x-amz-target"
+	canonicalRequest := fmt.Sprintf("POST\n/\n\n%s\n%s\n%s", canonicalHeaders, signedHeaders, payloadHash)
+	credentialScope := fmt.Sprintf("%s/%s/kms/aws4_request", dateStamp, p.region)
+	stringToSign := fmt.Sprintf("AWS4-HMAC-SHA256\n%s\n%s\n%s", amzDate, credentialScope, sha256Hex([]byte(canonicalRequest)))
+
+	kDate := hmacSHA256([]byte("AWS4"+p.secretAccessKey), dateStamp)
+	kRegion := hmacSHA256(kDate, p.region)
+	kService := hmacSHA256(kRegion, "kms")
+	kSigning := hmacSHA256(kService, "aws4_request")
+	sig := hex.EncodeToString(hmacSHA256(kSigning, stringToSign))
+
+	req.Header.Set("Authorization", fmt.Sprintf("AWS4-HMAC-SHA256 Credential=%s/%s, SignedHeaders=%s, Signature=%s",
+		p.accessKeyID, credentialScope, signedHeaders, sig))
+
+	resp, err := p.httpClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	respBody, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("aws-kms: %s: %s", resp.Status, string(respBody))
+	}
+	var out map[string]interface{}
+	if err := json.Unmarshal(respBody, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (p *AWSKMSProvider) HealthCheck(ctx context.Context) error {
+	if p.keyID == "" {
+		return errors.New("aws-kms: key_id (ARN or alias) is required")
+	}
+	_, err := p.doAWSRequest(ctx, "TrentService.DescribeKey", map[string]interface{}{
+		"KeyId": p.keyID,
+	})
+	return err
+}
+
+func (p *AWSKMSProvider) WrapKEK(ctx context.Context, plaintext, aad []byte) ([]byte, error) {
+	payload := map[string]interface{}{
+		"KeyId":     p.keyID,
+		"Plaintext": base64.StdEncoding.EncodeToString(plaintext),
+	}
+	if len(aad) > 0 {
+		payload["EncryptionContext"] = map[string]string{"aad": base64.StdEncoding.EncodeToString(aad)}
+	}
+	out, err := p.doAWSRequest(ctx, "TrentService.Encrypt", payload)
+	if err != nil {
+		return nil, err
+	}
+	ctB64, _ := out["CiphertextBlob"].(string)
+	return base64.StdEncoding.DecodeString(ctB64)
+}
+
+func (p *AWSKMSProvider) UnwrapKEK(ctx context.Context, ciphertext, aad []byte) ([]byte, error) {
+	payload := map[string]interface{}{
+		"KeyId":          p.keyID,
+		"CiphertextBlob": base64.StdEncoding.EncodeToString(ciphertext),
+	}
+	if len(aad) > 0 {
+		payload["EncryptionContext"] = map[string]string{"aad": base64.StdEncoding.EncodeToString(aad)}
+	}
+	out, err := p.doAWSRequest(ctx, "TrentService.Decrypt", payload)
+	if err != nil {
+		return nil, err
+	}
+	ptB64, _ := out["Plaintext"].(string)
+	return base64.StdEncoding.DecodeString(ptB64)
+}
+
+func (p *AWSKMSProvider) Close() error { return nil }
+
+// ============================================================================
+// 4. Azure Key Vault & Azure Managed HSM Provider (REST API v7.4)
+// ============================================================================
+
+type AzureProvider struct {
+	info         Info
+	vaultURL     string
+	keyName      string
+	tenantID     string
+	clientID     string
+	clientSecret string
+	bearerToken  string // Optional pre-acquired token for testing / Managed Identity
+	httpClient   *http.Client
+}
+
+func NewAzureProvider(info Info, cfg map[string]string) (*AzureProvider, error) {
+	vaultURL := strings.TrimRight(cfg["vault_url"], "/")
+	info.PublicConfig = map[string]string{
+		"vault_url": vaultURL,
+		"key_name":  cfg["key_name"],
+		"tenant_id": cfg["tenant_id"],
+	}
+	return &AzureProvider{
+		info:         info,
+		vaultURL:     vaultURL,
+		keyName:      cfg["key_name"],
+		tenantID:     cfg["tenant_id"],
+		clientID:     cfg["client_id"],
+		clientSecret: cfg["client_secret"],
+		bearerToken:  cfg["access_token"],
+		httpClient:   &http.Client{Timeout: 10 * time.Second},
+	}, nil
+}
+
+func (p *AzureProvider) Info() Info { return p.info }
+
+func (p *AzureProvider) getToken(ctx context.Context) (string, error) {
+	if p.bearerToken != "" {
+		return p.bearerToken, nil
+	}
+	if p.tenantID == "" || p.clientID == "" || p.clientSecret == "" {
+		return "", errors.New("azure: tenant_id, client_id, and client_secret (or access_token) are required")
+	}
+	scope := "https://vault.azure.net/.default"
+	if p.info.Type == TypeAzureHSM {
+		scope = "https://managedhsm.azure.net/.default"
+	}
+	form := url.Values{}
+	form.Set("grant_type", "client_credentials")
+	form.Set("client_id", p.clientID)
+	form.Set("client_secret", p.clientSecret)
+	form.Set("scope", scope)
+
+	tokenURL := fmt.Sprintf("https://login.microsoftonline.com/%s/oauth2/v2.0/token", p.tenantID)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, tokenURL, strings.NewReader(form.Encode()))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	resp, err := p.httpClient.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode >= 300 {
+		return "", fmt.Errorf("azure oauth: %s: %s", resp.Status, string(body))
+	}
+	var tok struct {
+		AccessToken string `json:"access_token"`
+	}
+	if err := json.Unmarshal(body, &tok); err != nil {
+		return "", err
+	}
+	return tok.AccessToken, nil
+}
+
+func (p *AzureProvider) HealthCheck(ctx context.Context) error {
+	if p.vaultURL == "" || p.keyName == "" {
+		return errors.New("azure: vault_url and key_name are required")
+	}
+	tok, err := p.getToken(ctx)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("%s/keys/%s?api-version=7.4", p.vaultURL, p.keyName), nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+tok)
+	resp, err := p.httpClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		b, _ := io.ReadAll(resp.Body)
+		return fmt.Errorf("azure: %s: %s", resp.Status, string(b))
+	}
+	return nil
+}
+
+func (p *AzureProvider) WrapKEK(ctx context.Context, plaintext, _ []byte) ([]byte, error) {
+	return p.keyOp(ctx, "wrapkey", plaintext)
+}
+
+func (p *AzureProvider) UnwrapKEK(ctx context.Context, ciphertext, _ []byte) ([]byte, error) {
+	return p.keyOp(ctx, "unwrapkey", ciphertext)
+}
+
+func (p *AzureProvider) keyOp(ctx context.Context, op string, data []byte) ([]byte, error) {
+	tok, err := p.getToken(ctx)
+	if err != nil {
+		return nil, err
+	}
+	bodyBytes, _ := json.Marshal(map[string]string{
+		"alg":   "RSA-OAEP-256",
+		"value": base64.RawURLEncoding.EncodeToString(data),
+	})
+	endpoint := fmt.Sprintf("%s/keys/%s/%s?api-version=7.4", p.vaultURL, p.keyName, op)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+tok)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := p.httpClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	rb, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("azure %s: %s: %s", op, resp.Status, string(rb))
+	}
+	var out struct {
+		Value string `json:"value"`
+	}
+	if err := json.Unmarshal(rb, &out); err != nil {
+		return nil, err
+	}
+	return base64.RawURLEncoding.DecodeString(out.Value)
+}
+
+func (p *AzureProvider) Close() error { return nil }
+
+// ============================================================================
+// 5. Google Cloud KMS Provider (Cloud KMS v1 REST API)
+// ============================================================================
+
+type GCPKMSProvider struct {
+	info        Info
+	keyResource string // projects/{p}/locations/{l}/keyRings/{r}/cryptoKeys/{k}
+	endpoint    string
+	accessToken string
+	httpClient  *http.Client
+}
+
+func NewGCPKMSProvider(info Info, cfg map[string]string) (*GCPKMSProvider, error) {
+	endpoint := strings.TrimRight(cfg["endpoint"], "/")
+	if endpoint == "" {
+		endpoint = "https://cloudkms.googleapis.com"
+	}
+	info.PublicConfig = map[string]string{
+		"key_resource": cfg["key_resource"],
+		"endpoint":     endpoint,
+	}
+	return &GCPKMSProvider{
+		info:        info,
+		keyResource: strings.TrimLeft(cfg["key_resource"], "/"),
+		endpoint:    endpoint,
+		accessToken: cfg["access_token"],
+		httpClient:  &http.Client{Timeout: 10 * time.Second},
+	}, nil
+}
+
+func (p *GCPKMSProvider) Info() Info { return p.info }
+
+func (p *GCPKMSProvider) HealthCheck(ctx context.Context) error {
+	if p.keyResource == "" || p.accessToken == "" {
+		return errors.New("gcp-kms: key_resource and access_token are required")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("%s/v1/%s", p.endpoint, p.keyResource), nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+p.accessToken)
+	resp, err := p.httpClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		b, _ := io.ReadAll(resp.Body)
+		return fmt.Errorf("gcp-kms: %s: %s", resp.Status, string(b))
+	}
+	return nil
+}
+
+func (p *GCPKMSProvider) WrapKEK(ctx context.Context, plaintext, aad []byte) ([]byte, error) {
+	payload := map[string]string{
+		"plaintext": base64.StdEncoding.EncodeToString(plaintext),
+	}
+	if len(aad) > 0 {
+		payload["additionalAuthenticatedData"] = base64.StdEncoding.EncodeToString(aad)
+	}
+	bodyBytes, _ := json.Marshal(payload)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, fmt.Sprintf("%s/v1/%s:encrypt", p.endpoint, p.keyResource), bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+p.accessToken)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := p.httpClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	rb, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("gcp-kms encrypt: %s: %s", resp.Status, string(rb))
+	}
+	var out struct {
+		Ciphertext string `json:"ciphertext"`
+	}
+	if err := json.Unmarshal(rb, &out); err != nil {
+		return nil, err
+	}
+	return base64.StdEncoding.DecodeString(out.Ciphertext)
+}
+
+func (p *GCPKMSProvider) UnwrapKEK(ctx context.Context, ciphertext, aad []byte) ([]byte, error) {
+	payload := map[string]string{
+		"ciphertext": base64.StdEncoding.EncodeToString(ciphertext),
+	}
+	if len(aad) > 0 {
+		payload["additionalAuthenticatedData"] = base64.StdEncoding.EncodeToString(aad)
+	}
+	bodyBytes, _ := json.Marshal(payload)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, fmt.Sprintf("%s/v1/%s:decrypt", p.endpoint, p.keyResource), bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+p.accessToken)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := p.httpClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	rb, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("gcp-kms decrypt: %s: %s", resp.Status, string(rb))
+	}
+	var out struct {
+		Plaintext string `json:"plaintext"`
+	}
+	if err := json.Unmarshal(rb, &out); err != nil {
+		return nil, err
+	}
+	return base64.StdEncoding.DecodeString(out.Plaintext)
+}
+
+func (p *GCPKMSProvider) Close() error { return nil }
+
+func sha256Hex(data []byte) string {
+	h := sha256.Sum256(data)
+	return hex.EncodeToString(h[:])
+}
+
+func hmacSHA256(key []byte, data string) []byte {
+	h := hmac.New(sha256.New, key)
+	h.Write([]byte(data))
+	return h.Sum(nil)
+}

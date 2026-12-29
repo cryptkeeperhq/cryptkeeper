@@ -90,7 +90,17 @@ func createSchema(db *pg.DB) error {
 		(*models.AppPolicy)(nil),
 		(*models.PolicyAuditLog)(nil),
 		(*models.SchedulerMetadata)(nil),
-		(*models.Workflow)(nil),
+		(*models.Tenant)(nil),
+		(*models.KeyBackendRecord)(nil),
+		(*models.ManagedKey)(nil),
+		(*models.KeyVersion)(nil),
+		(*models.IntermediateCA)(nil),
+		(*models.IssuedCertificate)(nil),
+		(*models.RoleBinding)(nil),
+		(*models.ServiceToken)(nil),
+		(*models.Transformation)(nil),
+		(*models.TokenRecord)(nil),
+		(*models.SyncRule)(nil),
 	}
 
 	for _, model := range models {
@@ -102,6 +112,22 @@ func createSchema(db *pg.DB) error {
 			os.Exit(1)
 		}
 	}
+
+	// Idempotent column migrations for upgraded managed_keys table
+	migrations := []string{
+		`ALTER TABLE managed_keys ADD COLUMN IF NOT EXISTS tenant_id text NOT NULL DEFAULT 'default'`,
+		`ALTER TABLE managed_keys ADD COLUMN IF NOT EXISTS backend_id text NOT NULL DEFAULT 'postgres'`,
+		`ALTER TABLE managed_keys ADD COLUMN IF NOT EXISTS backend_type text NOT NULL DEFAULT 'postgres'`,
+		`ALTER TABLE managed_keys ADD COLUMN IF NOT EXISTS external_ref text`,
+		`INSERT INTO tenants (id, name, description, default_backend_id, created_at) VALUES ('default', 'Default Tenant', 'Primary KMaaS tenant', 'postgres', NOW()) ON CONFLICT (id) DO NOTHING`,
+		`INSERT INTO role_bindings (id, tenant_id, principal_type, principal_id, role, created_by, created_at) VALUES ('bootstrap-admin', 'default', 'user', 'admin', 'admin', 'system', NOW()) ON CONFLICT (id) DO NOTHING`,
+	}
+	for _, stmt := range migrations {
+		if _, err := db.Exec(stmt); err != nil {
+			logger.Warn("Schema migration note", "stmt", stmt, "error", err)
+		}
+	}
+
 	logger.Debug("Schema created successfully.")
 	return nil
 }

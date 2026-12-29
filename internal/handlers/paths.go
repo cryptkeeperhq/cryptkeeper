@@ -14,7 +14,6 @@ import (
 	"github.com/cryptkeeperhq/cryptkeeper/internal/db"
 	enginepki "github.com/cryptkeeperhq/cryptkeeper/internal/engine/pki"
 	"github.com/cryptkeeperhq/cryptkeeper/internal/models"
-	"github.com/cryptkeeperhq/cryptkeeper/internal/policy"
 	"github.com/cryptkeeperhq/cryptkeeper/internal/utils"
 	"github.com/go-pg/pg/v10"
 	"github.com/google/uuid"
@@ -57,43 +56,9 @@ func (h *Handler) GetPathPermissions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var policy models.Policy
-	err = h.DB.Model(&policy).Where("path_id = ?", path.ID).Select()
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-
 	pathPermissions := make(map[string]bool)
-
-	userGroups, _ := db.GetUserGroups(identity.GetID())
-
-	denyPermissions := []string{}
-
 	for _, permission := range permissions {
-
-		pathPermissions[permission] = false
-
-		for _, policyPath := range policy.Paths {
-			// If deny on any policy than don't iterate further
-			if utils.Contains(denyPermissions, permission) {
-				continue
-			}
-
-			// Check if user or any group has permission for this path
-			if utils.Contains(policyPath.Users, identity.GetUsername()) || h.hasGroupAccess(policyPath.Groups, userGroups) {
-				if utils.Contains(policyPath.DenyPermissions, permission) {
-					denyPermissions = append(denyPermissions, permission)
-					pathPermissions[permission] = false
-					break
-				}
-
-				if utils.Contains(policyPath.Permissions, permission) {
-					pathPermissions[permission] = true
-					break
-				}
-			}
-		}
+		pathPermissions[permission] = h.hasRBACPermission(identity.GetUsername(), permission)
 	}
 
 	w.Header().Set("Content-Type", "application/json")
@@ -103,8 +68,7 @@ func (h *Handler) GetPathPermissions(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) CreatePath(w http.ResponseWriter, r *http.Request) {
-	identity, ok := r.Context().Value("identity").(utils.Identity)
-	if !ok {
+	if _, ok := r.Context().Value("identity").(utils.Identity); !ok {
 		http.Error(w, "Access denied", http.StatusForbidden)
 		return
 	}
@@ -273,35 +237,7 @@ func (h *Handler) CreatePath(w http.ResponseWriter, r *http.Request) {
 		}
 		// }
 
-		defaultPolicy, err := policy.GetDefaultHCLPolicy(path.Path)
-		if err != nil {
-			return err
-		}
-
-		// defaultPolicy.ID = uuid.New().String()
-		defaultPolicy.PathID = path.ID
-		defaultPolicy.Name = "Default Policy"
-		defaultPolicy.Description = "Created during path creation"
-		defaultPolicy.CreatedAt = time.Now()
-		defaultPolicy.UpdatedAt = time.Now()
-
-		err = db.SavePolicy(defaultPolicy, identity.GetUsername())
-
-		if err != nil {
-			h.Config.Logger.Error(fmt.Sprintf("Failed to create default policy: %s", err))
-		}
-
-		defaultPolicyJson, _ := json.Marshal(defaultPolicy)
-		if err := h.Producer.SendMessage("policy_updates", defaultPolicyJson); err != nil {
-			log.Printf("Error sending message: %v", err)
-		}
-
-		// topic := "policy_updates"
-		// err = h.Producer.SendMessage(topic, defaultPolicy)
-		// if err != nil {
-		// 	h.Config.Logger.Error(fmt.Sprintf("Failed to produce policy update: %s", err))
-		// }
-		return err
+		return nil
 	})
 
 	if err != nil {

@@ -1,0 +1,42 @@
+package handlers
+
+import (
+	"net/http"
+
+	"github.com/cryptkeeperhq/cryptkeeper/internal/kmip"
+	"github.com/cryptkeeperhq/cryptkeeper/internal/wal"
+)
+
+func (h *Handler) GetKMIPStatus(w http.ResponseWriter, r *http.Request) {
+	if h.KMIP == nil {
+		respondWithJSON(w, kmip.ServerStatus{Enabled: false})
+		return
+	}
+	respondWithJSON(w, h.KMIP.Status())
+}
+
+func (h *Handler) GetWALStatus(w http.ResponseWriter, r *http.Request) {
+	if h.WAL == nil {
+		respondWithJSON(w, wal.Status{Enabled: false})
+		return
+	}
+	respondWithJSON(w, h.WAL.Status())
+}
+
+func (h *Handler) VerifyWAL(w http.ResponseWriter, r *http.Request) {
+	if h.WAL == nil {
+		http.Error(w, "WAL is not enabled", http.StatusServiceUnavailable)
+		return
+	}
+	respondWithJSON(w, h.WAL.Verify())
+}
+
+// recordWAL appends a mutation to the WAL if enabled.
+func (h *Handler) recordWAL(op, resource, actor string, payload map[string]interface{}) {
+	if h.WAL == nil {
+		return
+	}
+	if _, err := h.WAL.Append(op, resource, actor, payload); err != nil {
+		h.Config.Logger.Error("WAL append failed", "op", op, "resource", resource, "error", err)
+	}
+}

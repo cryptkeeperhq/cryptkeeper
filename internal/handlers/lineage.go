@@ -56,15 +56,15 @@ func (h *Handler) GetSecretLineage(w http.ResponseWriter, r *http.Request) {
 	edges := []LineageEdge{}
 
 	nodes := []LineageNode{
-		{ID: fmt.Sprintf("secret-%d", secret.ID), Label: fmt.Sprintf("%d/%s", secret.PathID, secret.Key), Type: "secret"},
+		{ID: fmt.Sprintf("secret-%s", secret.ID), Label: fmt.Sprintf("%s/%s", secret.PathID, secret.Key), Type: "secret"},
 	}
 
 	if secret.CreatedBy != "" {
 		var creator models.User
 		err = h.DB.Model(&creator).Where("id = ?", secret.CreatedBy).Select()
 		if err == nil {
-			nodes = append(nodes, LineageNode{ID: fmt.Sprintf("user-%d", secret.ID), Label: creator.Username, Type: "create", ParentID: fmt.Sprintf("secret-%d", secret.ID)})
-			edges = append(edges, LineageEdge{ID: fmt.Sprintf("e%d-%d", creator.ID, secret.ID), Source: fmt.Sprintf("user-%d", secret.ID), Target: fmt.Sprintf("secret-%d", secret.ID)})
+			nodes = append(nodes, LineageNode{ID: fmt.Sprintf("user-%s", secret.ID), Label: creator.Username, Type: "create", ParentID: fmt.Sprintf("secret-%s", secret.ID)})
+			edges = append(edges, LineageEdge{ID: fmt.Sprintf("e%s-%s", creator.ID, secret.ID), Source: fmt.Sprintf("user-%s", secret.ID), Target: fmt.Sprintf("secret-%s", secret.ID)})
 		}
 	}
 
@@ -73,10 +73,10 @@ func (h *Handler) GetSecretLineage(w http.ResponseWriter, r *http.Request) {
 			ID:       fmt.Sprintf("log-%d", log.ID),
 			Label:    fmt.Sprintf("%s Accessed on %s", log.Username, log.AccessedAt.String()),
 			Type:     "access",
-			ParentID: fmt.Sprintf("secret-%d", secret.ID),
+			ParentID: fmt.Sprintf("secret-%s", secret.ID),
 		}
 		nodes = append(nodes, node)
-		edges = append(edges, LineageEdge{ID: fmt.Sprintf("e%d-%d", log.ID, secret.ID), Source: fmt.Sprintf("log-%d", log.ID), Target: fmt.Sprintf("secret-%d", secret.ID)})
+		edges = append(edges, LineageEdge{ID: fmt.Sprintf("e%d-%s", log.ID, secret.ID), Source: fmt.Sprintf("log-%d", log.ID), Target: fmt.Sprintf("secret-%s", secret.ID)})
 	}
 
 	response := LineageResponse{Nodes: nodes, Edges: edges}

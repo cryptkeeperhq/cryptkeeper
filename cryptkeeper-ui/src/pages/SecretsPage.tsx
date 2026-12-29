@@ -1,0 +1,465 @@
+import React, { useEffect, useState } from 'react';
+import { FolderKey, Plus, Eye, EyeOff, AlertCircle, CheckCircle2, RefreshCw, Trash2, Radio } from 'lucide-react';
+import { api } from '../api';
+import { SecretItem, SecretPath } from '../types';
+
+interface SyncRule {
+  id: string;
+  name: string;
+  namespace_path: string;
+  platform: string;
+  target_path: string;
+  enabled: boolean;
+  auto_sync: boolean;
+  last_status: string;
+  last_error?: string;
+  last_synced_at?: string;
+  synced_count: number;
+}
+
+export const SecretsPage: React.FC = () => {
+  const [paths, setPaths] = useState<SecretPath[]>([]);
+  const [selectedPath, setSelectedPath] = useState<SecretPath | null>(null);
+  const [nsTab, setNsTab] = useState<'secrets' | 'sync'>('secrets');
+  const [secrets, setSecrets] = useState<SecretItem[]>([]);
+  const [revealed, setRevealed] = useState<Record<string, boolean>>({});
+
+  // Create path
+  const [showPathForm, setShowPathForm] = useState(false);
+  const [pathName, setPathName] = useState('/projects/app');
+
+  // Create secret
+  const [showSecretForm, setShowSecretForm] = useState(false);
+  const [secretKey, setSecretKey] = useState('');
+  const [secretValue, setSecretValue] = useState('');
+
+  const [notice, setNotice] = useState('');
+  const [error, setError] = useState('');
+
+  // External Sync Rules (Event-Driven + Periodic Reconcile)
+  const [syncRules, setSyncRules] = useState<SyncRule[]>([]);
+  const [showSyncForm, setShowSyncForm] = useState(false);
+  const [syncName, setSyncName] = useState('');
+  const [syncPlatform, setSyncPlatform] = useState('vault');
+  const [syncTarget, setSyncTarget] = useState('');
+  const [syncEndpoint, setSyncEndpoint] = useState('http://127.0.0.1:8200');
+  const [syncToken, setSyncToken] = useState('');
+  const [syncMount, setSyncMount] = useState('secret');
+  const [syncKvVer, setSyncKvVer] = useState('2');
+  const [syncAuto, setSyncAuto] = useState(true);
+
+  const loadSyncRules = async () => {
+    const data = await api.get<SyncRule[]>('/sync/rules').catch(() => []);
+    setSyncRules(Array.isArray(data) ? data : []);
+  };
+
+  const loadPaths = async () => {
+    try {
+      const data = await api.get<SecretPath[]>('/paths');
+      const list = Array.isArray(data) ? data : [];
+      setPaths(list);
+      if (!selectedPath && list.length > 0) {
+        setSelectedPath(list[0]);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to load paths');
+    }
+  };
+
+  const loadSecrets = async (p: SecretPath) => {
+    setError('');
+    try {
+      const data = await api.get<SecretItem[]>(
+        `/secrets?path=${encodeURIComponent(p.path)}`
+      );
+      setSecrets(Array.isArray(data) ? data : []);
+    } catch (err) {
+      setSecrets([]);
+      setError(err instanceof Error ? err.message : 'Unable to list secrets for this path (check policy)');
+    }
+  };
+
+  useEffect(() => {
+    loadPaths();
+    loadSyncRules();
+  }, []);
+
+  useEffect(() => {
+    if (selectedPath) loadSecrets(selectedPath);
+  }, [selectedPath]);
+
+  const handleCreatePath = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    try {
+      await api.post('/paths', { path: pathName, engine_type: 'kv' });
+      setShowPathForm(false);
+      setNotice(`Created secret namespace ${pathName}`);
+      await loadPaths();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to create path');
+    }
+  };
+
+  const handleCreateSecret = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedPath) return;
+    setError('');
+    try {
+      await api.post(`/secrets?path=${encodeURIComponent(selectedPath.path)}`, {
+        path_id: selectedPath.id,
+        key: secretKey,
+        value: secretValue,
+      });
+      setSecretKey('');
+      setSecretValue('');
+      setShowSecretForm(false);
+      setNotice(`Stored secret "${secretKey}" in ${selectedPath.path}`);
+      await loadSecrets(selectedPath);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to write secret (ensure policy grants create)');
+    }
+  };
+
+  const handleCreateSyncRule = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedPath) return;
+    setError('');
+    try {
+      const cfg: Record<string, string> =
+        syncPlatform === 'webhook'
+          ? { url: syncEndpoint }
+          : {
+              address: syncEndpoint,
+              token: syncToken,
+              mount: syncMount,
+              kv_version: syncKvVer,
+            };
+      await api.post('/sync/rules', {
+        name: syncName,
+        namespace_path: selectedPath.path,
+        platform: syncPlatform,
+        target_path: syncTarget || selectedPath.path,
+        auto_sync: syncAuto,
+        config: cfg,
+      });
+      setSyncName('');
+      setSyncToken('');
+      setShowSyncForm(false);
+      setNotice(`Created ${syncAuto ? 'event-driven ' : ''}sync rule for ${selectedPath.path}`);
+      await loadSyncRules();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to create sync rule');
+    }
+  };
+
+  const handleTriggerSync = async (id: string) => {
+    setError('');
+    try {
+      await api.post(`/sync/rules/${id}/trigger`);
+      setNotice('Sync completed');
+      await loadSyncRules();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Sync failed');
+      await loadSyncRules();
+    }
+  };
+
+  const handleDeleteSync = async (id: string) => {
+    await api.del(`/sync/rules/${id}`);
+    await loadSyncRules();
+  };
+
+  const pathSyncRules = selectedPath
+    ? syncRules.filter((r) => r.namespace_path === selectedPath.path)
+    : [];
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h2 className="text-xl font-semibold text-white">Secrets Vault</h2>
+          <p className="text-sm text-slate-400 mt-0.5">
+            Versioned key-value secret namespaces with envelope encryption &amp; WAL durability
+          </p>
+        </div>
+        <button
+          onClick={() => setShowPathForm((v) => !v)}
+          className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-sm font-medium text-white flex items-center gap-2"
+        >
+          <Plus className="w-4 h-4" /> New Namespace
+        </button>
+      </div>
+
+      {notice && (
+        <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-sm flex items-center gap-2">
+          <CheckCircle2 className="w-4 h-4" /> {notice}
+        </div>
+      )}
+      {error && (
+        <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-300 text-sm flex items-center gap-2">
+          <AlertCircle className="w-4 h-4" /> {error}
+        </div>
+      )}
+
+      {showPathForm && (
+        <form
+          onSubmit={handleCreatePath}
+          className="bg-slate-900 border border-indigo-500/30 rounded-xl p-5 flex flex-wrap items-end gap-3"
+        >
+          <div className="flex-1 min-w-[240px]">
+            <label className="block text-xs text-slate-400 mb-1">Namespace Path</label>
+            <input
+              type="text"
+              required
+              value={pathName}
+              onChange={(e) => setPathName(e.target.value)}
+              placeholder="/projects/payments"
+              className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-sm font-mono text-white"
+            />
+          </div>
+          <button
+            type="submit"
+            className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-sm font-medium text-white"
+          >
+            Create Namespace
+          </button>
+        </form>
+      )}
+
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        <div className="lg:col-span-4 bg-slate-900/70 border border-slate-800 rounded-xl p-4 space-y-2">
+          <div className="text-xs font-semibold uppercase tracking-wider text-slate-400 px-1 mb-2">
+            Namespaces ({paths.length})
+          </div>
+          {paths.length === 0 ? (
+            <p className="text-sm text-slate-500 py-8 text-center">No namespaces yet.</p>
+          ) : (
+            paths.map((p) => {
+              const ruleCount = syncRules.filter((r) => r.namespace_path === p.path).length;
+              return (
+                <div
+                  key={p.id}
+                  onClick={() => {
+                    setSelectedPath(p);
+                    setShowSyncForm(false);
+                    setShowSecretForm(false);
+                  }}
+                  className={`cursor-pointer p-3 rounded-xl border flex items-center justify-between transition ${
+                    selectedPath?.id === p.id
+                      ? 'bg-indigo-500/10 border-indigo-500/40 text-white'
+                      : 'bg-slate-950/60 border-slate-800/80 text-slate-300 hover:border-slate-700'
+                  }`}
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <FolderKey className="w-4 h-4 text-indigo-400 shrink-0" />
+                    <span className="font-mono text-sm truncate">{p.path}</span>
+                  </div>
+                  {ruleCount > 0 && (
+                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 flex items-center gap-1 shrink-0">
+                      <Radio className="w-2.5 h-2.5" /> {ruleCount}
+                    </span>
+                  )}
+                </div>
+              );
+            })
+          )}
+        </div>
+
+        <div className="lg:col-span-8 bg-slate-900/70 border border-slate-800 rounded-xl p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-800">
+            <div>
+              <h3 className="text-sm font-semibold text-white font-mono">
+                {selectedPath ? selectedPath.path : 'Select a namespace'}
+              </h3>
+              <p className="text-xs text-slate-400 mt-0.5">
+                {secrets.length} secrets · {pathSyncRules.length} external sync rule(s)
+              </p>
+            </div>
+
+            {selectedPath && (
+              <div className="flex items-center gap-2">
+                <div className="flex bg-slate-950 p-1 rounded-lg border border-slate-800 text-xs">
+                  <button
+                    onClick={() => setNsTab('secrets')}
+                    className={`px-3 py-1 rounded-md transition ${
+                      nsTab === 'secrets' ? 'bg-slate-800 text-white' : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    Secrets ({secrets.length})
+                  </button>
+                  <button
+                    onClick={() => setNsTab('sync')}
+                    className={`px-3 py-1 rounded-md flex items-center gap-1.5 transition ${
+                      nsTab === 'sync' ? 'bg-slate-800 text-white' : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    <Radio className="w-3 h-3 text-emerald-400" />
+                    External Sync ({pathSyncRules.length})
+                  </button>
+                </div>
+
+                {nsTab === 'secrets' ? (
+                  <button
+                    onClick={() => setShowSecretForm((v) => !v)}
+                    className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-medium text-white flex items-center gap-1.5"
+                  >
+                    <Plus className="w-3.5 h-3.5" /> Add Secret
+                  </button>
+                ) : (
+                  <button
+                    onClick={() => setShowSyncForm((v) => !v)}
+                    className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-medium text-white flex items-center gap-1.5"
+                  >
+                    <Plus className="w-3.5 h-3.5" /> Add Sync Rule
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+
+          {nsTab === 'secrets' && (
+            <>
+              {showSecretForm && selectedPath && (
+                <form
+                  onSubmit={handleCreateSecret}
+                  className="p-4 rounded-xl bg-slate-950 border border-slate-800 grid grid-cols-1 md:grid-cols-2 gap-3"
+                >
+                  <input
+                    type="text"
+                    required
+                    placeholder="Key (e.g. DB_PASSWORD)"
+                    value={secretKey}
+                    onChange={(e) => setSecretKey(e.target.value)}
+                    className="px-3 py-2 bg-slate-900 border border-slate-800 rounded-lg text-sm font-mono text-white"
+                  />
+                  <input
+                    type="password"
+                    required
+                    placeholder="Secret Value"
+                    value={secretValue}
+                    onChange={(e) => setSecretValue(e.target.value)}
+                    className="px-3 py-2 bg-slate-900 border border-slate-800 rounded-lg text-sm font-mono text-white"
+                  />
+                  <div className="md:col-span-2 flex justify-end gap-2">
+                    <button
+                      type="submit"
+                      className="px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-medium text-white"
+                    >
+                      Save Secret
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              {secrets.length === 0 ? (
+                <p className="text-sm text-slate-500 py-10 text-center">
+                  No secrets in this namespace yet.
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  {secrets.map((s) => (
+                    <div
+                      key={s.id}
+                      className="p-3 rounded-xl bg-slate-950 border border-slate-800 flex items-center justify-between text-xs"
+                    >
+                      <div>
+                        <div className="font-mono font-medium text-white">{s.key}</div>
+                        <div className="font-mono text-slate-400 mt-1">
+                          {revealed[s.id] ? s.value || '(encrypted)' : '••••••••••••'}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-3">
+                        <span className="text-slate-500">v{s.version}</span>
+                        <button
+                          onClick={() =>
+                            setRevealed((r) => ({ ...r, [s.id]: !r[s.id] }))
+                          }
+                          className="text-slate-400 hover:text-white"
+                        >
+                          {revealed[s.id] ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </>
+          )}
+
+          {nsTab === 'sync' && selectedPath && (
+            <div className="space-y-4">
+              {showSyncForm && (
+                <form onSubmit={handleCreateSyncRule} className="p-4 rounded-xl bg-slate-950 border border-indigo-500/30 space-y-3">
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                    <input required placeholder="Rule Name (e.g. prod-vault-sync)" value={syncName} onChange={(e) => setSyncName(e.target.value)} className="px-3 py-2 bg-slate-900 border border-slate-800 rounded-lg text-xs text-white" />
+                    <select value={syncPlatform} onChange={(e) => setSyncPlatform(e.target.value)} className="px-3 py-2 bg-slate-900 border border-slate-800 rounded-lg text-xs text-white">
+                      <option value="vault">HashiCorp Vault</option>
+                      <option value="aws">AWS Secrets / SSM</option>
+                      <option value="azure">Azure Key Vault</option>
+                      <option value="webhook">HTTP Webhook</option>
+                    </select>
+                    <input required placeholder={syncPlatform === 'webhook' ? 'https://hooks.example.com/sync' : 'http://127.0.0.1:8200'} value={syncEndpoint} onChange={(e) => setSyncEndpoint(e.target.value)} className="px-3 py-2 bg-slate-900 border border-slate-800 rounded-lg text-xs font-mono text-white" />
+                  </div>
+
+                  {syncPlatform === 'vault' && (
+                    <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+                      <input required type="password" placeholder="Vault Token (hvs.... or root)" value={syncToken} onChange={(e) => setSyncToken(e.target.value)} className="px-3 py-2 bg-slate-900 border border-slate-800 rounded-lg text-xs font-mono text-white" />
+                      <input placeholder="KV Mount (default: secret)" value={syncMount} onChange={(e) => setSyncMount(e.target.value)} className="px-3 py-2 bg-slate-900 border border-slate-800 rounded-lg text-xs font-mono text-white" />
+                      <select value={syncKvVer} onChange={(e) => setSyncKvVer(e.target.value)} className="px-3 py-2 bg-slate-900 border border-slate-800 rounded-lg text-xs text-white">
+                        <option value="2">KV v2 (/v1/mount/data/...)</option>
+                        <option value="1">KV v1 (/v1/mount/...)</option>
+                      </select>
+                      <input placeholder={`Target Prefix (${selectedPath.path})`} value={syncTarget} onChange={(e) => setSyncTarget(e.target.value)} className="px-3 py-2 bg-slate-900 border border-slate-800 rounded-lg text-xs font-mono text-white" />
+                    </div>
+                  )}
+
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="flex items-center gap-1.5 text-xs text-slate-300">
+                      <input type="checkbox" checked={syncAuto} onChange={(e) => setSyncAuto(e.target.checked)} />
+                      Auto-sync on create, update, rotate &amp; delete
+                    </label>
+                    <button type="submit" className="px-4 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-medium text-white">Save Rule</button>
+                  </div>
+                </form>
+              )}
+
+              {pathSyncRules.length === 0 ? (
+                <p className="text-xs text-slate-500 py-8 text-center">
+                  No external sync rules attached to <code className="text-slate-300">{selectedPath.path}</code> yet.
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  {pathSyncRules.map((r) => (
+                    <div key={r.id} className="p-3 rounded-lg bg-slate-950 border border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <span className="font-semibold text-white">{r.name}</span>
+                          <span className="text-slate-500">→</span>
+                          <span className="uppercase px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 text-[10px]">{r.platform}</span>
+                          {r.auto_sync && <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 text-[10px]">AUTO-EVENT</span>}
+                        </div>
+                        <div className="text-slate-500 mt-1 break-all">
+                          Status: <span className={r.last_status === 'synced' ? 'text-emerald-400' : r.last_status === 'error' ? 'text-red-400' : 'text-slate-400'}>{r.last_status}</span>
+                          {r.last_error ? ` (${r.last_error})` : ` · ${r.synced_count} synced`}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button onClick={() => handleTriggerSync(r.id)} className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 flex items-center gap-1">
+                          <RefreshCw className="w-3 h-3" /> Sync Now
+                        </button>
+                        <button onClick={() => handleDeleteSync(r.id)} className="p-1 text-slate-500 hover:text-red-400">
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};

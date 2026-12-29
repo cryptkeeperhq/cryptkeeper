@@ -1,0 +1,289 @@
+package handlers
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"net/http"
+
+	"github.com/cryptkeeperhq/cryptkeeper/internal/kms"
+	"github.com/cryptkeeperhq/cryptkeeper/internal/models"
+	"github.com/cryptkeeperhq/cryptkeeper/internal/utils"
+	"github.com/gorilla/mux"
+)
+
+func actorFromRequest(r *http.Request) string {
+	if id, ok := r.Context().Value("identity").(utils.Identity); ok && id != nil {
+		return id.GetUsername()
+	}
+	return "system"
+}
+
+func (h *Handler) ListKMSAlgorithms(w http.ResponseWriter, r *http.Request) {
+	respondWithJSON(w, kms.SupportedAlgorithms())
+}
+
+func (h *Handler) ListKMSKeys(w http.ResponseWriter, r *http.Request) {
+	tenantID := r.URL.Query().Get("tenant_id")
+	keys, err := h.KMS.ListKeysByTenant(tenantID)
+	if err != nil {
+		respondWithError(w, err)
+		return
+	}
+	respondWithJSON(w, keys)
+}
+
+func (h *Handler) CreateKMSKey(w http.ResponseWriter, r *http.Request) {
+	var req kms.CreateKeyRequest
+	if err := decodeJSONBody(w, r, &req); err != nil {
+		return
+	}
+	req.CreatedBy = actorFromRequest(r)
+	key, err := h.KMS.CreateKey(req)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	_ = h.logAction(req.CreatedBy, "kms_create_key", &key.ID, map[string]interface{}{
+		"name":      key.Name,
+		"algorithm": key.Algorithm,
+		"is_pqc":    key.IsPQC,
+	})
+	w.WriteHeader(http.StatusCreated)
+	respondWithJSON(w, key)
+}
+
+func (h *Handler) ImportKMSKey(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Name        string            `json:"name"`
+		Description string            `json:"description"`
+		Algorithm   string            `json:"algorithm"`
+		MaterialB64 string            `json:"material_b64"`
+		PublicB64   string            `json:"public_b64"`
+		Tags        map[string]string `json:"tags"`
+	}
+	if err := decodeJSONBody(w, r, &body); err != nil {
+		return
+	}
+	rawMat, err := base64.StdEncoding.DecodeString(body.MaterialB64)
+	if err != nil {
+		http.Error(w, "invalid material_b64: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	var pubKey []byte
+	if body.PublicB64 != "" {
+		pubKey, err = base64.StdEncoding.DecodeString(body.PublicB64)
+		if err != nil {
+			http.Error(w, "invalid public_b64: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+	}
+
+	actor := actorFromRequest(r)
+	key, err := h.KMS.ImportKey(kms.CreateKeyRequest{
+		Name:        body.Name,
+		Description: body.Description,
+		Algorithm:   body.Algorithm,
+		Origin:      "external",
+		Tags:        body.Tags,
+		CreatedBy:   actor,
+	}, rawMat, pubKey)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	w.WriteHeader(http.StatusCreated)
+	respondWithJSON(w, key)
+}
+
+func (h *Handler) GetKMSKey(w http.ResponseWriter, r *http.Request) {
+	id := mux.Vars(r)["id"]
+	key, err := h.KMS.GetKey(id)
+	if err != nil {
+		if errors.Is(err, kms.ErrKeyNotFound) {
+			http.Error(w, err.Error(), http.StatusNotFound)
+			return
+		}
+		respondWithError(w, err)
+		return
+	}
+	versions, _ := h.KMS.ListVersions(key.ID)
+	respondWithJSON(w, map[string]interface{}{
+		"key":      key,
+		"versions": versions,
+	})
+}
+
+func (h *Handler) GetKMSPublicKey(w http.ResponseWriter, r *http.Request) {
+	id := mux.Vars(r)["id"]
+	pub, key, err := h.KMS.GetPublicKey(id)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusNotFound)
+		return
+	}
+	respondWithJSON(w, map[string]interface{}{
+		"key_id":         key.ID,
+		"name":           key.Name,
+		"algorithm":      key.Algorithm,
+		"version":        key.CurrentVersion,
+		"public_key_b64": base64.StdEncoding.EncodeToString(pub),
+	})
+}
+
+func (h *Handler) RotateKMSKey(w http.ResponseWriter, r *http.Request) {
+	id := mux.Vars(r)["id"]
+	actor := actorFromRequest(r)
+	key, err := h.KMS.RotateKey(id, actor)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	_ = h.logAction(actor, "kms_rotate_key", &key.ID, map[string]interface{}{
+		"name":    key.Name,
+		"version": key.CurrentVersion,
+	})
+	respondWithJSON(w, key)
+}
+
+func (h *Handler) UpdateKMSKeyState(w http.ResponseWriter, r *http.Request) {
+	id := mux.Vars(r)["id"]
+	var body struct {
+		State models.KeyState `json:"state"`
+	}
+	if err := decodeJSONBody(w, r, &body); err != nil {
+		return
+	}
+	actor := actorFromRequest(r)
+	key, err := h.KMS.SetKeyState(id, body.State, actor)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	_ = h.logAction(actor, "kms_update_state", &key.ID, map[string]interface{}{
+		"name":  key.Name,
+		"state": string(key.State),
+	})
+	respondWithJSON(w, key)
+}
+
+func (h *Handler) KMSEncrypt(w http.ResponseWriter, r *http.Request) {
+	id := mux.Vars(r)["id"]
+	var body struct {
+		Plaintext string `json:"plaintext"`
+		AAD       string `json:"aad,omitempty"`
+	}
+	if err := decodeJSONBody(w, r, &body); err != nil {
+		return
+	}
+	ct, ver, err := h.KMS.Encrypt(id, []byte(body.Plaintext), []byte(body.AAD))
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	respondWithJSON(w, map[string]interface{}{
+		"ciphertext": ct,
+		"version":    ver,
+	})
+}
+
+func (h *Handler) KMSDecrypt(w http.ResponseWriter, r *http.Request) {
+	id := mux.Vars(r)["id"]
+	var body struct {
+		Ciphertext string `json:"ciphertext"`
+		AAD        string `json:"aad,omitempty"`
+	}
+	if err := decodeJSONBody(w, r, &body); err != nil {
+		return
+	}
+	pt, err := h.KMS.Decrypt(id, body.Ciphertext, []byte(body.AAD))
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	respondWithJSON(w, map[string]interface{}{
+		"plaintext": string(pt),
+	})
+}
+
+func (h *Handler) KMSEncapsulate(w http.ResponseWriter, r *http.Request) {
+	id := mux.Vars(r)["id"]
+	ct, ss, ver, err := h.KMS.Encapsulate(id)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	respondWithJSON(w, map[string]interface{}{
+		"ciphertext_b64":    base64.StdEncoding.EncodeToString(ct),
+		"shared_secret_b64": base64.StdEncoding.EncodeToString(ss),
+		"version":           ver,
+	})
+}
+
+func (h *Handler) KMSDecapsulate(w http.ResponseWriter, r *http.Request) {
+	id := mux.Vars(r)["id"]
+	var body struct {
+		CiphertextB64 string `json:"ciphertext_b64"`
+		Version       int    `json:"version,omitempty"`
+	}
+	if err := decodeJSONBody(w, r, &body); err != nil {
+		return
+	}
+	ct, err := base64.StdEncoding.DecodeString(body.CiphertextB64)
+	if err != nil {
+		http.Error(w, "invalid ciphertext_b64", http.StatusBadRequest)
+		return
+	}
+	ss, err := h.KMS.Decapsulate(id, ct, body.Version)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	respondWithJSON(w, map[string]interface{}{
+		"shared_secret_b64": base64.StdEncoding.EncodeToString(ss),
+	})
+}
+
+func (h *Handler) KMSSign(w http.ResponseWriter, r *http.Request) {
+	id := mux.Vars(r)["id"]
+	var body struct {
+		Message string `json:"message"`
+	}
+	if err := decodeJSONBody(w, r, &body); err != nil {
+		return
+	}
+	sig, ver, err := h.KMS.Sign(id, []byte(body.Message))
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	respondWithJSON(w, map[string]interface{}{
+		"signature_b64": base64.StdEncoding.EncodeToString(sig),
+		"version":       ver,
+	})
+}
+
+func (h *Handler) KMSVerify(w http.ResponseWriter, r *http.Request) {
+	id := mux.Vars(r)["id"]
+	var body struct {
+		Message      string `json:"message"`
+		SignatureB64 string `json:"signature_b64"`
+		Version      int    `json:"version,omitempty"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	sig, err := base64.StdEncoding.DecodeString(body.SignatureB64)
+	if err != nil {
+		http.Error(w, "invalid signature_b64", http.StatusBadRequest)
+		return
+	}
+	valid, err := h.KMS.Verify(id, []byte(body.Message), sig, body.Version)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	respondWithJSON(w, map[string]interface{}{
+		"valid": valid,
+	})
+}

@@ -162,6 +162,11 @@ func (h *Handler) CreateSecret(w http.ResponseWriter, r *http.Request) {
 		"created_by": identity.GetUsername(),
 	})
 
+	// Trigger event-driven External Secrets Sync for this namespace
+	if nsPath := r.URL.Query().Get("path"); nsPath != "" && h.SyncManager != nil {
+		h.SyncManager.NotifyNamespaceChanged(nsPath, secret.Key, "create", identity.GetUsername())
+	}
+
 	// // Publish secret update message for Zanzibar
 	// topic := "secret_updates"
 	// err = h.Producer.ProduceMessage(topic, secret)
@@ -249,6 +254,10 @@ func (h *Handler) DeleteSecret(w http.ResponseWriter, r *http.Request) {
 		"key":     secret.Key,
 		"version": secret.Version,
 	})
+
+	if nsPath := r.URL.Query().Get("path"); nsPath != "" && h.SyncManager != nil {
+		h.SyncManager.NotifyNamespaceChanged(nsPath, secret.Key, "delete", identity.GetUsername())
+	}
 
 	response := dtoSecret(secret)
 	w.Header().Set("Content-Type", "application/json")
@@ -511,6 +520,10 @@ func (h *Handler) RotateSecret(w http.ResponseWriter, r *http.Request) {
 		"old_version": existingSecret.Version,
 	})
 
+	if nsPath := r.URL.Query().Get("path"); nsPath != "" && h.SyncManager != nil {
+		h.SyncManager.NotifyNamespaceChanged(nsPath, newSecret.Key, "rotate", identity.GetUsername())
+	}
+
 	// // Publish Event
 	// user := events.User{
 	// 	UserID:   identity.GetID(),
@@ -717,6 +730,10 @@ func (h *Handler) UpdateSecretMetadata(w http.ResponseWriter, r *http.Request) {
 		"metadata":         secret.Metadata,
 		"previous_metdata": oldMetadata,
 	})
+
+	if nsPath := r.URL.Query().Get("path"); nsPath != "" && h.SyncManager != nil {
+		h.SyncManager.NotifyNamespaceChanged(nsPath, secret.Key, "update", identity.GetUsername())
+	}
 
 	// Publish Event
 	// user := events.User{

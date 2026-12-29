@@ -2,22 +2,14 @@ package handlers
 
 import (
 	"encoding/json"
-	"fmt"
 	"log"
 	"net/http"
 	"time"
 
 	"github.com/cryptkeeperhq/cryptkeeper/internal/models"
-	"github.com/dgrijalva/jwt-go"
+	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
 	"golang.org/x/crypto/bcrypt"
-)
-
-var (
-	KeycloakURL = "http://localhost:9999"
-	ClientID    = "apiClient"
-	ClientSecet = "4NZ9L23PRPEo51yZnclWCbXEyWU70rgU"
-	Realm       = "myrealm"
 )
 
 func (h *Handler) RegisterUser(w http.ResponseWriter, r *http.Request) {
@@ -27,13 +19,8 @@ func (h *Handler) RegisterUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if h.Config.Auth.SSOEnabled {
-		err := h.KAuth.CreateUser(user)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		w.WriteHeader(http.StatusCreated)
+	if user.Username == "" || user.Password == "" {
+		http.Error(w, "username and password are required", http.StatusBadRequest)
 		return
 	}
 
@@ -44,6 +31,7 @@ func (h *Handler) RegisterUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	user.Password = string(hashedPassword)
+	user.CreatedAt = time.Now()
 
 	_, err = h.DB.Model(&user).Insert()
 	if err != nil {
@@ -51,57 +39,13 @@ func (h *Handler) RegisterUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	w.WriteHeader(http.StatusCreated)
-}
-
-type KeycloakAuthRequest struct {
-	IdToken      string `json:"idToken"`
-	RefreshToken string `json:"refreshToken"`
-	Token        string `json:"token"`
-}
-
-func (h *Handler) AuthKeycloak(w http.ResponseWriter, r *http.Request) {
-
-	var creds KeycloakAuthRequest
-	if err := json.NewDecoder(r.Body).Decode(&creds); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-
-	info, err := h.KAuth.GetUserInfo(creds.Token)
-
-	fmt.Println(info)
-	if err != nil {
-		http.Error(w, "invalid token or User info", http.StatusUnauthorized)
-		return
-	}
-
-	expirationTime := time.Now().Add(24 * time.Hour)
-	claims := &models.Claims{
-		Username: *info.PreferredUsername,
-		UserID:   *info.Sub,
-		AuthType: "user",
-		StandardClaims: jwt.StandardClaims{
-			ExpiresAt: expirationTime.Unix(),
-		},
-	}
-
-	jwtToken := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
-	tokenString, err := jwtToken.SignedString(h.JWTKey)
-	if err != nil {
-		log.Printf("Error signing token: %v", err)
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-
 	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusCreated)
 	json.NewEncoder(w).Encode(map[string]interface{}{
-		"token":    tokenString,
-		"username": info.PreferredUsername,
-		"name":     info.GivenName,
-		"roles":    info.Profile,
+		"id":       user.ID,
+		"username": user.Username,
+		"name":     user.Name,
 	})
-
 }
 
 func (h *Handler) AuthenticateUser(w http.ResponseWriter, r *http.Request) {
@@ -112,40 +56,16 @@ func (h *Handler) AuthenticateUser(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var user models.User
+	err := h.DB.Model(&user).Where("username = ?", creds.Username).Select()
+	if err != nil {
+		http.Error(w, "Invalid username", http.StatusUnauthorized)
+		return
+	}
 
-	if h.Config.Auth.SSOEnabled {
-		tokens, err := h.KAuth.Login(creds.Username, creds.Password)
-		if err != nil {
-			http.Error(w, "Invalid username or password: "+err.Error(), http.StatusUnauthorized)
-			return
-		}
-		info, err := h.KAuth.GetUserInfo(tokens.AccessToken)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusUnauthorized)
-			return
-		}
-		userGroups, _ := h.KAuth.GetGroups(*info.Sub)
-		gR := h.KAuth.GetUserGroupsAndRoles(userGroups)
-		fmt.Println(gR)
-
-		user.Username = *info.PreferredUsername
-		user.Name = *info.Name
-		user.ID = *info.Sub
-	} else {
-
-		err := h.DB.Model(&user).Where("username = ?", creds.Username).Select()
-		if err != nil {
-			fmt.Println(err)
-			http.Error(w, "Invalid username", http.StatusUnauthorized)
-			return
-		}
-
-		err = bcrypt.CompareHashAndPassword([]byte(user.Password), []byte(creds.Password))
-		if err != nil {
-			http.Error(w, "Invalid password", http.StatusUnauthorized)
-			return
-		}
-
+	err = bcrypt.CompareHashAndPassword([]byte(user.Password), []byte(creds.Password))
+	if err != nil {
+		http.Error(w, "Invalid password", http.StatusUnauthorized)
+		return
 	}
 
 	expirationTime := time.Now().Add(24 * time.Hour)
@@ -153,8 +73,9 @@ func (h *Handler) AuthenticateUser(w http.ResponseWriter, r *http.Request) {
 		Username: user.Username,
 		UserID:   user.ID,
 		AuthType: "user",
-		StandardClaims: jwt.StandardClaims{
-			ExpiresAt: expirationTime.Unix(),
+		RegisteredClaims: jwt.RegisteredClaims{
+			ExpiresAt: jwt.NewNumericDate(expirationTime),
+			IssuedAt:  jwt.NewNumericDate(time.Now()),
 		},
 	}
 
@@ -166,7 +87,6 @@ func (h *Handler) AuthenticateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	log.Printf("Generated token: %s", tokenString)
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]interface{}{
 		"token":    tokenString,
@@ -174,15 +94,11 @@ func (h *Handler) AuthenticateUser(w http.ResponseWriter, r *http.Request) {
 		"name":     user.Name,
 		"id":       user.ID,
 		"roles":    []string{},
-		// "roles":       gR,
 	})
-
 }
 
 func (h *Handler) AuthenticateAppRole(w http.ResponseWriter, r *http.Request) {
-
 	var req models.AppRole
-
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -195,18 +111,16 @@ func (h *Handler) AuthenticateAppRole(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Generate a JWT token for the app role
 	expirationTime := time.Now().Add(24 * time.Hour)
 	claims := &models.Claims{
 		AuthType: "approle",
 		UserID:   appRole.ID,
 		Username: appRole.RoleID,
-		StandardClaims: jwt.StandardClaims{
-			ExpiresAt: expirationTime.Unix(),
+		RegisteredClaims: jwt.RegisteredClaims{
+			ExpiresAt: jwt.NewNumericDate(expirationTime),
+			IssuedAt:  jwt.NewNumericDate(time.Now()),
 		},
 	}
-
-	fmt.Println(claims)
 
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
 	tokenString, err := token.SignedString(h.JWTKey)

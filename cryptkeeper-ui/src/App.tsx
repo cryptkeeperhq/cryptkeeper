@@ -1,0 +1,178 @@
+import React, { useEffect, useState } from 'react';
+import {
+  Shield,
+  LayoutDashboard,
+  KeyRound,
+  Database,
+  Award,
+  Network,
+  FolderKey,
+  Shuffle,
+  Users,
+  HardDrive,
+  BookOpen,
+  LogOut,
+} from 'lucide-react';
+import { clearAuthSession, getToken, getUsername } from './api';
+import { LoginPage } from './pages/LoginPage';
+import { OverviewPage } from './pages/OverviewPage';
+import { KmsPage } from './pages/KmsPage';
+import { BackendsPage } from './pages/BackendsPage';
+import { PkiPage } from './pages/PkiPage';
+import { KmipPage } from './pages/KmipPage';
+import { SecretsPage } from './pages/SecretsPage';
+import { TransformPage } from './pages/TransformPage';
+import { AccessPage } from './pages/AccessPage';
+import { WalAuditPage } from './pages/WalAuditPage';
+import { GuideSidebar } from './components/GuideSidebar';
+import { CliDrawer } from './components/CliDrawer';
+
+const NAV = [
+  { id: 'overview', label: 'Overview', icon: LayoutDashboard },
+  { id: 'kms', label: 'KMS & PQC Keys', icon: KeyRound },
+  { id: 'transform', label: 'Transform (FPE)', icon: Shuffle },
+  { id: 'backends', label: 'Storage Backends', icon: Database },
+  { id: 'pki', label: 'PKI & Sub-CAs', icon: Award },
+  { id: 'kmip', label: 'KMIP Server', icon: Network },
+  { id: 'secrets', label: 'Secrets Vault', icon: FolderKey },
+  { id: 'access', label: 'Access & RBAC', icon: Users },
+  { id: 'wal', label: 'WAL & Audit', icon: HardDrive },
+];
+
+const VALID_TABS = new Set(NAV.map((n) => n.id));
+
+function getTabFromHash(): string {
+  const raw = window.location.hash.replace(/^#\/?/, '').split('?')[0];
+  return VALID_TABS.has(raw) ? raw : 'overview';
+}
+
+export default function App() {
+  const [authed, setAuthed] = useState<boolean>(!!getToken());
+  const [username, setUsername] = useState<string>(getUsername());
+  const [tab, setTabState] = useState<string>(getTabFromHash);
+  const [guideOpen, setGuideOpen] = useState<boolean>(true);
+
+  const setTab = (next: string) => {
+    const target = VALID_TABS.has(next) ? next : 'overview';
+    if (window.location.hash !== `#/${target}`) {
+      window.location.hash = `#/${target}`;
+    }
+    setTabState(target);
+  };
+
+  useEffect(() => {
+    const onHashChange = () => setTabState(getTabFromHash());
+    window.addEventListener('hashchange', onHashChange);
+    if (!window.location.hash) {
+      window.location.hash = `#/${tab}`;
+    }
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
+
+  useEffect(() => {
+    const onUnauth = () => setAuthed(false);
+    window.addEventListener('ck:unauthorized', onUnauth);
+    return () => window.removeEventListener('ck:unauthorized', onUnauth);
+  }, []);
+
+  if (!authed) {
+    return (
+      <LoginPage
+        onAuthenticated={(u) => {
+          setUsername(u);
+          setAuthed(true);
+        }}
+      />
+    );
+  }
+
+  return (
+    <div className="h-screen bg-slate-950 text-slate-100 flex overflow-hidden">
+      {/* Left Navigation Sidebar */}
+      <aside className="w-60 shrink-0 bg-slate-900/60 border-r border-slate-800/90 flex flex-col">
+        <div className="px-5 py-5 border-b border-slate-800/90 flex items-center gap-3">
+          <div className="w-9 h-9 rounded-xl bg-indigo-500/15 border border-indigo-500/30 flex items-center justify-center">
+            <Shield className="w-5 h-5 text-indigo-400" />
+          </div>
+          <div>
+            <div className="text-sm font-semibold text-white leading-tight">CryptKeeper</div>
+            <div className="text-[11px] text-slate-400">v2 · PQC KMaaS + KMIP</div>
+          </div>
+        </div>
+
+        <nav className="flex-1 p-3 space-y-1 overflow-y-auto">
+          {NAV.map(({ id, label, icon: Icon }) => (
+            <button
+              key={id}
+              onClick={() => setTab(id)}
+              className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition ${
+                tab === id
+                  ? 'bg-indigo-600/15 text-indigo-300 border border-indigo-500/30'
+                  : 'text-slate-400 hover:text-white hover:bg-slate-800/60 border border-transparent'
+              }`}
+            >
+              <Icon className="w-4 h-4" />
+              <span>{label}</span>
+            </button>
+          ))}
+        </nav>
+
+        <div className="p-4 border-t border-slate-800/90 flex items-center justify-between">
+          <div className="min-w-0">
+            <div className="text-xs font-medium text-white truncate">{username}</div>
+            <div className="text-[11px] text-emerald-400">● Unsealed</div>
+          </div>
+          <button
+            onClick={() => {
+              clearAuthSession();
+              setAuthed(false);
+            }}
+            title="Sign out"
+            className="p-2 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition"
+          >
+            <LogOut className="w-4 h-4" />
+          </button>
+        </div>
+      </aside>
+
+      {/* Center Column: Scrollable Main Content + Persistent Bottom CLI Drawer */}
+      <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
+        {/* Slim Top Action Bar for Guide Toggle */}
+        {!guideOpen && (
+          <div className="px-6 pt-4 flex justify-end shrink-0">
+            <button
+              onClick={() => setGuideOpen(true)}
+              className="px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-800 hover:border-indigo-500/40 text-xs text-indigo-300 flex items-center gap-1.5"
+            >
+              <BookOpen className="w-3.5 h-3.5" /> Show Guide
+            </button>
+          </div>
+        )}
+
+        <main className="flex-1 min-w-0 p-7 overflow-y-auto">
+          <div className="max-w-6xl mx-auto">
+            {tab === 'overview' && <OverviewPage onNavigate={setTab} />}
+            {tab === 'kms' && <KmsPage />}
+            {tab === 'transform' && <TransformPage />}
+            {tab === 'backends' && <BackendsPage />}
+            {tab === 'pki' && <PkiPage />}
+            {tab === 'kmip' && <KmipPage />}
+            {tab === 'secrets' && <SecretsPage />}
+            {tab === 'access' && <AccessPage />}
+            {tab === 'wal' && <WalAuditPage />}
+          </div>
+        </main>
+
+        <CliDrawer tab={tab} />
+      </div>
+
+      {/* Right Educational & Nudge Sidebar */}
+      <GuideSidebar
+        tab={tab}
+        open={guideOpen}
+        onClose={() => setGuideOpen(false)}
+        onNavigate={setTab}
+      />
+    </div>
+  );
+}
