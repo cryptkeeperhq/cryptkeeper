@@ -1,17 +1,25 @@
 package sync
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
 	"strings"
+	"time"
 
 	"github.com/cryptkeeperhq/cryptkeeper/config"
-	"github.com/hashicorp/vault/api"
 )
 
+// VaultSyncer syncs secrets to HashiCorp Vault / OpenBao KV v2 or v1 over standard HTTP
+// (zero dependency on the heavy github.com/hashicorp/vault module tree).
 type VaultSyncer struct {
-	client    *api.Client
+	address   string
+	token     string
 	mount     string
 	kvVersion string // "2" (default) or "1"
+	client    *http.Client
 }
 
 func NewVaultSyncer(cfg *config.Config) (*VaultSyncer, error) {
@@ -32,19 +40,12 @@ func NewVaultSyncerWithOptions(address, token, mount, kvVersion string) (*VaultS
 		kvVersion = "2"
 	}
 
-	vaultConfig := api.DefaultConfig()
-	vaultConfig.Address = address
-
-	client, err := api.NewClient(vaultConfig)
-	if err != nil {
-		return nil, err
-	}
-	client.SetToken(token)
-
 	return &VaultSyncer{
-		client:    client,
+		address:   strings.TrimRight(strings.TrimSpace(address), "/"),
+		token:     strings.TrimSpace(token),
 		mount:     strings.Trim(mount, "/"),
 		kvVersion: kvVersion,
+		client:    &http.Client{Timeout: 10 * time.Second},
 	}, nil
 }
 
@@ -57,21 +58,47 @@ func (s *VaultSyncer) cleanSubPath(path, key string) string {
 	return p + "/" + k
 }
 
+func (s *VaultSyncer) doRequest(method, apiPath string, payload interface{}) error {
+	var bodyReader io.Reader
+	if payload != nil {
+		raw, err := json.Marshal(payload)
+		if err != nil {
+			return err
+		}
+		bodyReader = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequest(method, s.address+"/v1/"+strings.TrimLeft(apiPath, "/"), bodyReader)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("X-Vault-Token", s.token)
+	if payload != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := s.client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return fmt.Errorf("vault %s %s failed (%d): %s", method, apiPath, resp.StatusCode, strings.TrimSpace(string(msg)))
+	}
+	return nil
+}
+
 func (s *VaultSyncer) CreateSecret(path, key, value string) error {
 	sub := s.cleanSubPath(path, key)
 	if s.kvVersion == "1" {
-		_, err := s.client.Logical().Write(fmt.Sprintf("%s/%s", s.mount, sub), map[string]interface{}{
+		return s.doRequest(http.MethodPost, fmt.Sprintf("%s/%s", s.mount, sub), map[string]interface{}{
 			"value": value,
 		})
-		return err
 	}
-	// KV v2: POST /v1/<mount>/data/<subpath> with {"data": {"value": ...}}
-	_, err := s.client.Logical().Write(fmt.Sprintf("%s/data/%s", s.mount, sub), map[string]interface{}{
+	return s.doRequest(http.MethodPost, fmt.Sprintf("%s/data/%s", s.mount, sub), map[string]interface{}{
 		"data": map[string]interface{}{
 			"value": value,
 		},
 	})
-	return err
 }
 
 func (s *VaultSyncer) UpdateSecret(path, key, value string) error {
@@ -81,10 +108,7 @@ func (s *VaultSyncer) UpdateSecret(path, key, value string) error {
 func (s *VaultSyncer) DeleteSecret(path, key string) error {
 	sub := s.cleanSubPath(path, key)
 	if s.kvVersion == "1" {
-		_, err := s.client.Logical().Delete(fmt.Sprintf("%s/%s", s.mount, sub))
-		return err
+		return s.doRequest(http.MethodDelete, fmt.Sprintf("%s/%s", s.mount, sub), nil)
 	}
-	// KV v2 metadata delete removes all versions cleanly
-	_, err := s.client.Logical().Delete(fmt.Sprintf("%s/metadata/%s", s.mount, sub))
-	return err
+	return s.doRequest(http.MethodDelete, fmt.Sprintf("%s/metadata/%s", s.mount, sub), nil)
 }

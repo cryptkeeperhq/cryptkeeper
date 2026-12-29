@@ -717,7 +717,11 @@ func (s *Service) IssueCertificate(req IssueCertificateRequest) (*IssuedBundle, 
 		if strings.TrimSpace(req.CommonName) == "" {
 			return nil, errors.New("pki: common_name is required")
 		}
-		leafSigner, leafDER, err := generateSigner(req.Algorithm)
+		genAlg := req.Algorithm
+		if genAlg == "ECDSA-P256+ML-DSA-65" || genAlg == "ML-DSA-65" {
+			genAlg = "ECDSA-P256"
+		}
+		leafSigner, leafDER, err := generateSigner(genAlg)
 		if err != nil {
 			return nil, err
 		}
@@ -765,6 +769,19 @@ func (s *Service) IssueCertificate(req IssueCertificateRequest) (*IssuedBundle, 
 		IsCA:                  false,
 		DNSNames:              req.DNSNames,
 		IPAddresses:           ips,
+	}
+
+	// Embed NIST FIPS 204 ML-DSA-65 hybrid signature extension when PQC algorithm is requested
+	if req.Algorithm == "ECDSA-P256+ML-DSA-65" || req.Algorithm == "ML-DSA-65" {
+		leafPubDER, merr := x509.MarshalPKIXPublicKey(leafPub)
+		if merr != nil {
+			return nil, fmt.Errorf("pki: marshal leaf pubkey for ML-DSA-65: %w", merr)
+		}
+		pqcExt, perr := s.buildMLDSA65Extension(ca.ID, fmt.Sprintf("%x", serial), subject.CommonName, notAfter, leafPubDER)
+		if perr != nil {
+			return nil, perr
+		}
+		tmpl.ExtraExtensions = append(tmpl.ExtraExtensions, pqcExt)
 	}
 
 	leafDER, err := x509.CreateCertificate(rand.Reader, tmpl, caCert, leafPub, caSigner)

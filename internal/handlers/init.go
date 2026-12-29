@@ -41,6 +41,7 @@ type Handler struct {
 	WAL         *wal.WAL
 	KMS         *kms.Service
 	PKI         *pki.Service
+	ACME        *pki.ACMEEngine
 	Transform   *transform.Service
 	SyncManager *sync.Manager
 	Cluster     cluster.Coordinator
@@ -104,6 +105,7 @@ func Init(config *config.Config) *Handler {
 	if err != nil {
 		log.Fatalf("Failed to initialize PKI service: %v", err)
 	}
+	acmeEngine := pki.NewACMEEngine(pkiSvc)
 
 	// Initialize Transform Engine (FPE, Masking, Tokenization built on KMS keys)
 	transformSvc := transform.NewService(&transform.PostgresStore{DB: db}, kmsSvc, walLog)
@@ -144,7 +146,19 @@ func Init(config *config.Config) *Handler {
 		}, kmsSvc, walLog, config.Logger)
 	}
 
-	h := &Handler{DB: db, Config: *config, CryptoOps: cryptOps, WAL: walLog, KMS: kmsSvc, PKI: pkiSvc, Transform: transformSvc, SyncManager: syncMgr, Cluster: coord, KMIP: kmipServer, JWTKey: []byte(config.Server.JWTKey)}
+	h := &Handler{DB: db, Config: *config, CryptoOps: cryptOps, WAL: walLog, KMS: kmsSvc, PKI: pkiSvc, ACME: acmeEngine, Transform: transformSvc, SyncManager: syncMgr, Cluster: coord, KMIP: kmipServer, JWTKey: []byte(config.Server.JWTKey)}
+
+	// Leader-Only Automated Key Rotation Scheduler (checks every 60s)
+	go func() {
+		ticker := time.NewTicker(60 * time.Second)
+		defer ticker.Stop()
+		for range ticker.C {
+			if h.Cluster == nil || h.Cluster.IsLeader() {
+				h.KMS.RunScheduledRotations()
+			}
+		}
+	}()
+
 	return h
 }
 
@@ -207,6 +221,14 @@ func (h *Handler) NewHandler() *mux.Router {
 
 	router := r.PathPrefix("/api").Subrouter()
 
+	// Built-in RFC 8555 ACME v2 Auto-Enrollment Server
+	acmeRouter := router.PathPrefix("/acme").Subrouter()
+	acmeRouter.Handle("/directory", http.HandlerFunc(h.ACMEDirectory)).Methods("GET")
+	acmeRouter.Handle("/new-nonce", http.HandlerFunc(h.ACMENewNonce)).Methods("HEAD", "GET")
+	acmeRouter.Handle("/new-account", http.HandlerFunc(h.ACMENewAccount)).Methods("POST")
+	acmeRouter.Handle("/new-order", http.HandlerFunc(h.ACMENewOrder)).Methods("POST")
+	acmeRouter.Handle("/finalize/{id}", http.HandlerFunc(h.ACMEFinalizeOrder)).Methods("POST")
+
 	// Unauthenticated Routers
 	router.HandleFunc("/register", h.RegisterUser).Methods("POST")
 	router.HandleFunc("/auth/user", h.AuthenticateUser).Methods("POST")
@@ -232,8 +254,19 @@ func (h *Handler) NewHandler() *mux.Router {
 
 	sealUnsealRouter := authRouter.PathPrefix("/admin").Subrouter()
 	sealUnsealRouter.Handle("/seal/status", http.HandlerFunc(h.SealStatusHandler)).Methods("GET")
+	sealUnsealRouter.Handle("/seal/init", http.HandlerFunc(h.InitShamirHandler)).Methods("POST")
 	sealUnsealRouter.Handle("/seal", http.HandlerFunc(h.SealHandler)).Methods("POST")
 	sealUnsealRouter.Handle("/unseal", http.HandlerFunc(h.UnsealHandler)).Methods("POST")
+
+	// Dual-Control Quorum Approvals & Alert Webhooks
+	quorumRouter := authRouter.PathPrefix("/quorum").Subrouter()
+	quorumRouter.Handle("/requests", http.HandlerFunc(h.ListQuorumRequests)).Methods("GET")
+	quorumRouter.Handle("/requests", http.HandlerFunc(h.CreateQuorumRequest)).Methods("POST")
+	quorumRouter.Handle("/requests/{id}/approve", http.HandlerFunc(h.ApproveQuorumRequest)).Methods("POST")
+	quorumRouter.Handle("/requests/{id}/reject", http.HandlerFunc(h.RejectQuorumRequest)).Methods("POST")
+
+	authRouter.Handle("/alerts/webhook", http.HandlerFunc(h.GetAlertConfig)).Methods("GET")
+	authRouter.Handle("/alerts/webhook", http.HandlerFunc(h.SetAlertConfig)).Methods("PUT")
 
 	dashboardRouter := authRouter.PathPrefix("/dashboard").Subrouter()
 	dashboardRouter.Handle("/summary", http.HandlerFunc(h.GetDashboardSummary)).Methods("GET")
@@ -267,6 +300,7 @@ func (h *Handler) NewHandler() *mux.Router {
 	kmsRouter.Handle("/keys/{id}", http.HandlerFunc(h.GetKMSKey)).Methods("GET")
 	kmsRouter.Handle("/keys/{id}/public", http.HandlerFunc(h.GetKMSPublicKey)).Methods("GET")
 	kmsRouter.Handle("/keys/{id}/rotate", http.HandlerFunc(h.RotateKMSKey)).Methods("POST")
+	kmsRouter.Handle("/keys/{id}/rotation-policy", http.HandlerFunc(h.SetKMSRotationPolicy)).Methods("PUT")
 	kmsRouter.Handle("/keys/{id}/state", http.HandlerFunc(h.UpdateKMSKeyState)).Methods("PUT")
 	kmsRouter.Handle("/keys/{id}/encrypt", http.HandlerFunc(h.KMSEncrypt)).Methods("POST")
 	kmsRouter.Handle("/keys/{id}/decrypt", http.HandlerFunc(h.KMSDecrypt)).Methods("POST")
@@ -392,6 +426,8 @@ func (h *Handler) NewHandler() *mux.Router {
 	pkiV2Router.Handle("/certificates", http.HandlerFunc(h.ListIssuedCertificates)).Methods("GET")
 	pkiV2Router.Handle("/certificates/issue", http.HandlerFunc(h.IssuePKICertificate)).Methods("POST")
 	pkiV2Router.Handle("/certificates/{id}/revoke", http.HandlerFunc(h.RevokePKICertificate)).Methods("POST")
+	pkiV2Router.Handle("/certificates/{id}/verify-pqc", http.HandlerFunc(h.VerifyPQCCertificate)).Methods("POST")
+	pkiV2Router.Handle("/acme/orders", http.HandlerFunc(h.ACMEListOrders)).Methods("GET")
 
 	// PKI Router (legacy)
 	pkiRouter := authRouter.PathPrefix("/pki").Subrouter()

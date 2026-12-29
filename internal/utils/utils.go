@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/hashicorp/vault/shamir"
+	"github.com/cryptkeeperhq/cryptkeeper/internal/crypt"
 )
 
 func ToInt64(i string) int64 {
@@ -21,7 +21,7 @@ func ToInt(i string) int {
 
 // CombineShares combines the shares to reconstruct the master key
 func CombineShares(shares [][]byte) ([]byte, error) {
-	masterKey, err := shamir.Combine(shares)
+	masterKey, err := crypt.CombineShares(shares)
 	if err != nil {
 		return nil, err
 	}

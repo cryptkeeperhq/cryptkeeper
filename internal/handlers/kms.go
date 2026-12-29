@@ -157,6 +157,44 @@ func (h *Handler) GetKMSPublicKey(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (h *Handler) SetKMSRotationPolicy(w http.ResponseWriter, r *http.Request) {
+	id := mux.Vars(r)["id"]
+	if !h.checkKMSKeyAccess(w, r, id, AccessLevelUpdate) {
+		return
+	}
+	var body struct {
+		IntervalDays int `json:"interval_days"`
+	}
+	if err := decodeJSONBody(w, r, &body); err != nil {
+		return
+	}
+	key, err := h.KMS.SetRotationPolicy(id, body.IntervalDays, actorFromRequest(r))
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	respondWithJSON(w, key)
+}
+
+func (h *Handler) GetAlertConfig(w http.ResponseWriter, r *http.Request) {
+	respondWithJSON(w, map[string]string{
+		"webhook_url": kms.GlobalAlertManager.GetWebhookURL(),
+	})
+}
+
+func (h *Handler) SetAlertConfig(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		WebhookURL string `json:"webhook_url"`
+	}
+	if err := decodeJSONBody(w, r, &body); err != nil {
+		return
+	}
+	kms.GlobalAlertManager.SetWebhookURL(body.WebhookURL)
+	respondWithJSON(w, map[string]string{
+		"webhook_url": kms.GlobalAlertManager.GetWebhookURL(),
+	})
+}
+
 func (h *Handler) RotateKMSKey(w http.ResponseWriter, r *http.Request) {
 	id := mux.Vars(r)["id"]
 	if !h.checkKMSKeyAccess(w, r, id, "rotate") {

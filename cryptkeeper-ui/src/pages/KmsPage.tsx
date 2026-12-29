@@ -157,6 +157,39 @@ export const KmsPage: React.FC = () => {
     }
   };
 
+  const handleRotationPolicy = async (key: ManagedKey, intervalDays: number) => {
+    setError('');
+    try {
+      const updated = await api.put<ManagedKey>(`/kms/keys/${key.id}/rotation-policy`, {
+        interval_days: intervalDays,
+      });
+      await load();
+      setSelected(updated);
+      setNotice(
+        intervalDays > 0
+          ? `Enabled automatic ${intervalDays}-day rotation for "${updated.name}"`
+          : `Disabled automatic rotation for "${updated.name}"`
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update rotation policy');
+    }
+  };
+
+  const handleRequestQuorumDestroy = async (key: ManagedKey) => {
+    setError('');
+    try {
+      await api.post('/quorum/requests', {
+        action: 'kms_destroy_key',
+        resource_id: key.id,
+        resource_name: key.name,
+        reason: 'Requested from KMS Console (dual-control required)',
+      });
+      setNotice(`Submitted Dual-Control Quorum Destroy request for "${key.name}". A second admin must approve under Access & RBAC → Quorum Approvals.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to submit quorum request');
+    }
+  };
+
   const handleState = async (key: ManagedKey, state: ManagedKey['state']) => {
     setError('');
     try {
@@ -667,6 +700,15 @@ export const KmsPage: React.FC = () => {
                   )}
                   {selected.state !== 'Destroyed' && (
                     <button
+                      onClick={() => handleRequestQuorumDestroy(selected)}
+                      title="Submit a Dual-Control Quorum approval request for a second admin to execute"
+                      className="px-3 py-1.5 rounded-lg bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 border border-amber-500/30 text-xs flex items-center gap-1.5"
+                    >
+                      <Shield className="w-3.5 h-3.5" /> Quorum Destroy
+                    </button>
+                  )}
+                  {selected.state !== 'Destroyed' && (
+                    <button
                       onClick={() => handleState(selected, 'Destroyed')}
                       className="px-3 py-1.5 rounded-lg bg-red-500/15 hover:bg-red-500/25 text-red-300 border border-red-500/30 text-xs flex items-center gap-1.5"
                     >
@@ -701,14 +743,32 @@ export const KmsPage: React.FC = () => {
                 </div>
 
                 <div className="p-3 rounded-xl bg-slate-950/70 border border-slate-800/80">
-                  <div className="text-[11px] text-slate-500 flex items-center gap-1">
-                    <Clock className="w-3 h-3 text-indigo-400" /> Lifecycle
+                  <div className="text-[11px] text-slate-500 flex items-center justify-between gap-1">
+                    <span className="flex items-center gap-1">
+                      <Clock className="w-3 h-3 text-indigo-400" /> Auto-Rotation
+                    </span>
+                    {selected.state !== 'Destroyed' && (
+                      <select
+                        value={selected.rotation_interval_days || 0}
+                        onChange={(e) => handleRotationPolicy(selected, Number(e.target.value))}
+                        className="px-1.5 py-0.5 bg-slate-900 border border-slate-800 rounded text-[10px] text-white"
+                      >
+                        <option value={0}>Manual</option>
+                        <option value={30}>Every 30d</option>
+                        <option value={60}>Every 60d</option>
+                        <option value={90}>Every 90d</option>
+                        <option value={180}>Every 180d</option>
+                        <option value={365}>Every 365d</option>
+                      </select>
+                    )}
                   </div>
                   <div className="text-xs font-semibold text-white mt-1">
                     v{selected.current_version} · by {selected.created_by || 'system'}
                   </div>
                   <div className="text-[11px] text-slate-400 mt-0.5">
-                    Created {fmtDate(selected.created_at)}
+                    {selected.next_rotation_at
+                      ? `Next auto-rotate: ${new Date(selected.next_rotation_at).toLocaleDateString()}`
+                      : `Created ${fmtDate(selected.created_at)}`}
                   </div>
                 </div>
               </div>

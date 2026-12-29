@@ -10,6 +10,8 @@ import {
   AlertCircle,
   Ban,
   Filter,
+  Scale,
+  Lock,
 } from 'lucide-react';
 import { api } from '../api';
 import { ManagedKey, RoleBinding, RoleSpec, SecretPath, ServiceToken, TenantItem, UserItem } from '../types';
@@ -29,8 +31,31 @@ function defaultResourceTypeForRole(role: string): string {
   return '*';
 }
 
+interface QuorumReq {
+  id: string;
+  action: string;
+  resource_id: string;
+  resource_name: string;
+  reason?: string;
+  requested_by: string;
+  approved_by?: string;
+  status: 'pending' | 'executed' | 'rejected';
+  result_note?: string;
+  created_at: string;
+}
+
+interface SealInfo {
+  sealed: boolean;
+  shamir_initialized: boolean;
+  shares_total: number;
+  shares_threshold: number;
+  shares_provided: number;
+  key_fingerprint?: string;
+  auto_unseal_backend?: string;
+}
+
 export const AccessPage: React.FC = () => {
-  const [tab, setTab] = useState<'rbac' | 'tokens' | 'users'>('rbac');
+  const [tab, setTab] = useState<'rbac' | 'tokens' | 'users' | 'quorum' | 'security'>('rbac');
   const [roles, setRoles] = useState<RoleSpec[]>([]);
   const [bindings, setBindings] = useState<RoleBinding[]>([]);
   const [tokens, setTokens] = useState<ServiceToken[]>([]);
@@ -38,6 +63,11 @@ export const AccessPage: React.FC = () => {
   const [tenants, setTenants] = useState<TenantItem[]>([]);
   const [secretPaths, setSecretPaths] = useState<SecretPath[]>([]);
   const [kmsKeys, setKmsKeys] = useState<ManagedKey[]>([]);
+  const [quorumReqs, setQuorumReqs] = useState<QuorumReq[]>([]);
+  const [sealInfo, setSealInfo] = useState<SealInfo | null>(null);
+  const [shamirShares, setShamirShares] = useState<string[]>([]);
+  const [unsealInput, setUnsealInput] = useState('');
+  const [webhookURL, setWebhookURL] = useState('');
 
   // New Role Binding form
   const [showBindForm, setShowBindForm] = useState(false);
@@ -69,7 +99,7 @@ export const AccessPage: React.FC = () => {
   const [error, setError] = useState('');
 
   const load = async () => {
-    const [r, b, t, u, tn, sp, kk] = await Promise.all([
+    const [r, b, t, u, tn, sp, kk, qr, si, wh] = await Promise.all([
       api.get<RoleSpec[]>('/access/roles').catch(() => []),
       api.get<RoleBinding[]>('/access/bindings').catch(() => []),
       api.get<ServiceToken[]>('/access/tokens').catch(() => []),
@@ -77,6 +107,9 @@ export const AccessPage: React.FC = () => {
       api.get<TenantItem[]>('/tenants').catch(() => []),
       api.get<SecretPath[]>('/paths').catch(() => []),
       api.get<ManagedKey[]>('/kms/keys').catch(() => []),
+      api.get<QuorumReq[]>('/quorum/requests').catch(() => []),
+      api.get<SealInfo>('/admin/seal/status').catch(() => null),
+      api.get<{ webhook_url: string }>('/alerts/webhook').catch(() => ({ webhook_url: '' })),
     ]);
     setRoles(Array.isArray(r) ? r : []);
     setBindings(Array.isArray(b) ? b : []);
@@ -85,6 +118,9 @@ export const AccessPage: React.FC = () => {
     setTenants(Array.isArray(tn) ? tn : []);
     setSecretPaths(Array.isArray(sp) ? sp : []);
     setKmsKeys(Array.isArray(kk) ? kk : []);
+    setQuorumReqs(Array.isArray(qr) ? qr : []);
+    setSealInfo(si);
+    setWebhookURL(wh?.webhook_url || '');
   };
 
   useEffect(() => {
@@ -286,11 +322,13 @@ export const AccessPage: React.FC = () => {
       )}
 
       {/* Tabs */}
-      <div className="flex gap-2 border-b border-slate-800 pb-3">
+      <div className="flex flex-wrap gap-2 border-b border-slate-800 pb-3">
         {[
           { id: 'rbac', label: `Role Bindings (${bindings.length})`, icon: ShieldCheck },
           { id: 'tokens', label: `API Tokens (${tokens.length})`, icon: KeySquare },
           { id: 'users', label: `Users (${users.length})`, icon: Users },
+          { id: 'quorum', label: `Quorum Approvals (${quorumReqs.filter((q) => q.status === 'pending').length})`, icon: Scale },
+          { id: 'security', label: 'Shamir Seal & Alerts', icon: Lock },
         ].map(({ id, label, icon: Icon }) => (
           <button
             key={id}
@@ -606,6 +644,222 @@ export const AccessPage: React.FC = () => {
                 <span className="font-mono text-slate-500">{u.id}</span>
               </div>
             ))}
+          </div>
+        </div>
+      )}
+
+      {/* Dual-Control Quorum Approvals Tab */}
+      {tab === 'quorum' && (
+        <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-5 space-y-3">
+          <div>
+            <h3 className="text-sm font-semibold text-white">Dual-Control Quorum Approvals</h3>
+            <p className="text-xs text-slate-400 mt-0.5">
+              High-risk destructive actions (key destruction, Sub-CA/cert revocation) require approval from a second administrator. Self-approval is blocked.
+            </p>
+          </div>
+          {quorumReqs.length === 0 ? (
+            <p className="text-sm text-slate-500 py-8 text-center">
+              No quorum requests yet. Trigger one via &ldquo;Quorum Destroy&rdquo; on any key in KMS &amp; PQC Keys.
+            </p>
+          ) : (
+            <div className="space-y-2">
+              {quorumReqs.map((q) => (
+                <div key={q.id} className="p-3.5 rounded-lg bg-slate-950 border border-slate-800 flex flex-wrap items-center justify-between gap-3 text-xs">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <span className="px-2 py-0.5 rounded bg-indigo-500/15 text-indigo-300 border border-indigo-500/30 font-mono text-[10px]">
+                        {q.action}
+                      </span>
+                      <span className="font-semibold text-white">{q.resource_name || q.resource_id}</span>
+                      <span
+                        className={`px-2 py-0.5 rounded text-[10px] font-semibold uppercase ${
+                          q.status === 'executed'
+                            ? 'bg-emerald-500/15 text-emerald-300'
+                            : q.status === 'rejected'
+                            ? 'bg-red-500/15 text-red-300'
+                            : 'bg-amber-500/15 text-amber-300'
+                        }`}
+                      >
+                        {q.status}
+                      </span>
+                    </div>
+                    <div className="text-slate-400 mt-1">
+                      Requested by <span className="text-white font-medium">{q.requested_by}</span>
+                      {q.approved_by ? ` · Resolved by ${q.approved_by}` : ''}
+                      {q.result_note ? ` · ${q.result_note}` : q.reason ? ` · ${q.reason}` : ''}
+                    </div>
+                  </div>
+                  {q.status === 'pending' && (
+                    <div className="flex gap-2">
+                      <button
+                        onClick={async () => {
+                          setError('');
+                          try {
+                            await api.post(`/quorum/requests/${q.id}/approve`);
+                            setNotice(`Approved & executed ${q.action} on ${q.resource_name}`);
+                            await load();
+                          } catch (err) {
+                            setError(err instanceof Error ? err.message : 'Approval failed');
+                          }
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-medium"
+                      >
+                        Approve &amp; Execute
+                      </button>
+                      <button
+                        onClick={async () => {
+                          setError('');
+                          await api.post(`/quorum/requests/${q.id}/reject`);
+                          setNotice('Quorum request rejected');
+                          await load();
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-red-500/15 text-red-300 border border-red-500/30"
+                      >
+                        Reject
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Shamir M-of-N Seal / Auto-Unseal & Alert Webhook Tab */}
+      {tab === 'security' && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+          <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-5 space-y-4">
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-semibold text-white">Shamir M-of-N Barrier Seal &amp; Auto-Unseal</h3>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Pure-Go GF(256) Shamir Secret Sharing (3-of-5) or KMS/HSM Auto-Unseal
+                </p>
+              </div>
+              <span
+                className={`px-2.5 py-1 rounded-full text-xs font-semibold ${
+                  sealInfo?.sealed ? 'bg-red-500/15 text-red-300' : 'bg-emerald-500/15 text-emerald-300'
+                }`}
+              >
+                {sealInfo?.sealed ? 'SEALED' : 'UNSEALED'}
+              </span>
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              <button
+                onClick={async () => {
+                  setError('');
+                  try {
+                    const res = await api.post<{ shares: string[]; key_fingerprint: string }>('/admin/seal/init', {
+                      shares: 5,
+                      threshold: 3,
+                      auto_unseal_backend: 'postgres',
+                    });
+                    setShamirShares(res.shares);
+                    setNotice(`Initialized 3-of-5 Shamir Barrier Key (fingerprint ${res.key_fingerprint}). Save shares below!`);
+                    await load();
+                  } catch (err) {
+                    setError(err instanceof Error ? err.message : 'Init Shamir failed');
+                  }
+                }}
+                className="px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-medium text-white"
+              >
+                Initialize 3-of-5 Shamir + Auto-Unseal
+              </button>
+              <button
+                onClick={async () => {
+                  await api.post('/admin/seal');
+                  setNotice('Barrier sealed');
+                  await load();
+                }}
+                className="px-3.5 py-2 rounded-lg bg-amber-500/15 text-amber-300 border border-amber-500/30 text-xs"
+              >
+                Seal Barrier
+              </button>
+              {sealInfo?.sealed && (
+                <button
+                  onClick={async () => {
+                    setError('');
+                    try {
+                      await api.post('/admin/unseal', {});
+                      setNotice('Barrier auto-unsealed via backend KEK!');
+                      await load();
+                    } catch (err) {
+                      setError(err instanceof Error ? err.message : 'Auto-unseal failed');
+                    }
+                  }}
+                  className="px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-medium text-white"
+                >
+                  Auto-Unseal via Backend
+                </button>
+              )}
+            </div>
+
+            {sealInfo?.sealed && (
+              <div className="flex gap-2">
+                <input
+                  value={unsealInput}
+                  onChange={(e) => setUnsealInput(e.target.value)}
+                  placeholder={`Paste Shamir share (${sealInfo.shares_provided}/${sealInfo.shares_threshold} provided)...`}
+                  className="flex-1 px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-xs font-mono text-white"
+                />
+                <button
+                  onClick={async () => {
+                    setError('');
+                    try {
+                      const res = await api.post<{ sealed: boolean; shares_provided: number }>('/admin/unseal', { share: unsealInput.trim() });
+                      setUnsealInput('');
+                      setNotice(res.sealed ? `Accepted share (${res.shares_provided}/${sealInfo.shares_threshold})` : 'Vault unsealed via Shamir threshold!');
+                      await load();
+                    } catch (err) {
+                      setError(err instanceof Error ? err.message : 'Unseal share failed');
+                    }
+                  }}
+                  className="px-3.5 py-2 rounded-lg bg-indigo-600 text-xs text-white"
+                >
+                  Submit Share
+                </button>
+              </div>
+            )}
+
+            {shamirShares.length > 0 && (
+              <div className="p-3 rounded-lg bg-slate-950 border border-amber-500/30 space-y-1.5">
+                <div className="text-[11px] font-semibold text-amber-300">Shamir Shares (3-of-5 — Store Offline)</div>
+                {shamirShares.map((s, i) => (
+                  <div key={i} className="font-mono text-[11px] text-slate-300 break-all">
+                    Share #{i + 1}: {s}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-5 space-y-4">
+            <div>
+              <h3 className="text-sm font-semibold text-white">Rotation &amp; Quorum Alert Webhook (Slack / Teams / SIEM)</h3>
+              <p className="text-xs text-slate-400 mt-0.5">
+                Receive real-time JSON notifications whenever keys auto-rotate, certificates near expiry, or quorum approvals are requested/executed.
+              </p>
+            </div>
+            <div className="flex gap-2">
+              <input
+                value={webhookURL}
+                onChange={(e) => setWebhookURL(e.target.value)}
+                placeholder="https://hooks.slack.com/services/..."
+                className="flex-1 px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-xs font-mono text-white"
+              />
+              <button
+                onClick={async () => {
+                  setError('');
+                  await api.put('/alerts/webhook', { webhook_url: webhookURL });
+                  setNotice('Saved Alert Webhook URL');
+                }}
+                className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-medium text-white"
+              >
+                Save
+              </button>
+            </div>
           </div>
         </div>
       )}

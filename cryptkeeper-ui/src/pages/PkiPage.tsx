@@ -346,6 +346,7 @@ export const PkiPage: React.FC = () => {
               <div className="flex gap-2">
                 <input type="number" min={1} max={3650} value={issueTTL} onChange={(e) => setIssueTTL(Number(e.target.value))} className="w-24 px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-sm text-white" title="TTL Days" />
                 <select value={issueAlg} onChange={(e) => setIssueAlg(e.target.value)} className="flex-1 px-2 py-2 bg-slate-950 border border-slate-800 rounded-lg text-xs text-white">
+                  <option value="ECDSA-P256+ML-DSA-65">ECDSA-P256 + ML-DSA-65 (PQC Hybrid)</option>
                   <option value="ECDSA-P256">ECDSA-P256</option>
                   <option value="ECDSA-P384">ECDSA-P384</option>
                   <option value="RSA-2048">RSA-2048</option>
@@ -519,6 +520,11 @@ export const PkiPage: React.FC = () => {
                     <span className="px-2 py-0.5 rounded bg-indigo-500/15 text-indigo-300 border border-indigo-500/30 font-mono text-[10px]">
                       {c.profile}
                     </span>
+                    {c.algorithm?.includes('ML-DSA') && (
+                      <span className="px-2 py-0.5 rounded bg-purple-500/15 text-purple-300 border border-purple-500/30 font-mono text-[10px]">
+                        PQC HYBRID
+                      </span>
+                    )}
                     {c.revoked ? (
                       <span className="px-2 py-0.5 rounded bg-red-500/15 text-red-300 border border-red-500/30 text-[10px]">
                         REVOKED
@@ -534,6 +540,20 @@ export const PkiPage: React.FC = () => {
                   </div>
                 </div>
                 <div className="flex items-center gap-2">
+                  <button
+                    onClick={async () => {
+                      setError('');
+                      try {
+                        const res = await api.post<{ pqc_valid: boolean; detail: string }>(`/pki/v2/certificates/${c.id}/verify-pqc`);
+                        setNotice(`${c.common_name}: ${res.detail}`);
+                      } catch (err) {
+                        setError(err instanceof Error ? err.message : 'PQC verify failed');
+                      }
+                    }}
+                    className="px-2.5 py-1 rounded bg-purple-500/15 hover:bg-purple-500/25 text-purple-300 border border-purple-500/30"
+                  >
+                    Verify PQC
+                  </button>
                   <button
                     onClick={() => setPemOutput({ title: `Certificate — ${c.common_name}`, content: c.certificate_pem })}
                     className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200"

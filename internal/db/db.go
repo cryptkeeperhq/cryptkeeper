@@ -101,6 +101,7 @@ func createSchema(db *pg.DB) error {
 		(*models.Transformation)(nil),
 		(*models.TokenRecord)(nil),
 		(*models.SyncRule)(nil),
+		(*models.QuorumRequest)(nil),
 	}
 
 	for _, model := range models {
@@ -119,6 +120,8 @@ func createSchema(db *pg.DB) error {
 		`ALTER TABLE managed_keys ADD COLUMN IF NOT EXISTS backend_id text NOT NULL DEFAULT 'postgres'`,
 		`ALTER TABLE managed_keys ADD COLUMN IF NOT EXISTS backend_type text NOT NULL DEFAULT 'postgres'`,
 		`ALTER TABLE managed_keys ADD COLUMN IF NOT EXISTS external_ref text`,
+		`ALTER TABLE managed_keys ADD COLUMN IF NOT EXISTS rotation_interval_days integer NOT NULL DEFAULT 0`,
+		`ALTER TABLE managed_keys ADD COLUMN IF NOT EXISTS next_rotation_at timestamptz`,
 		`ALTER TABLE transformations ADD COLUMN IF NOT EXISTS algorithm text DEFAULT 'ff1'`,
 		`ALTER TABLE transformations ADD COLUMN IF NOT EXISTS keep_first integer NOT NULL DEFAULT 0`,
 		`ALTER TABLE transformations ADD COLUMN IF NOT EXISTS convergent boolean NOT NULL DEFAULT false`,

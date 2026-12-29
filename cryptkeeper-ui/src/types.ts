@@ -25,6 +25,8 @@ export interface ManagedKey {
   created_at: string;
   updated_at: string;
   rotated_at?: string;
+  rotation_interval_days?: number;
+  next_rotation_at?: string;
   destroyed_at?: string;
 }
 

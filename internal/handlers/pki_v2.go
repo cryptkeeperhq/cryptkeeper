@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"encoding/json"
 	"net/http"
 	"strings"
 
@@ -149,4 +150,108 @@ func (h *Handler) RevokePKICertificate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	respondWithJSON(w, cert)
+}
+
+func (h *Handler) VerifyPQCCertificate(w http.ResponseWriter, r *http.Request) {
+	id := mux.Vars(r)["id"]
+	valid, detail, err := h.PKI.VerifyPQCHybridCertificate(id)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	respondWithJSON(w, map[string]interface{}{
+		"certificate_id": id,
+		"pqc_valid":      valid,
+		"detail":         detail,
+	})
+}
+
+// ============================================================================
+// Built-in RFC 8555 ACME v2 Auto-Enrollment Endpoints
+// ============================================================================
+
+func (h *Handler) ACMEDirectory(w http.ResponseWriter, r *http.Request) {
+	scheme := "https"
+	if r.TLS == nil {
+		scheme = "http"
+	}
+	base := scheme + "://" + r.Host + "/acme"
+	respondWithJSON(w, map[string]interface{}{
+		"newNonce":   base + "/new-nonce",
+		"newAccount": base + "/new-account",
+		"newOrder":   base + "/new-order",
+		"meta": map[string]interface{}{
+			"website":                 "https://github.com/cryptkeeperhq/cryptkeeper",
+			"externalAccountRequired": false,
+		},
+	})
+}
+
+func (h *Handler) ACMENewNonce(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Replay-Nonce", h.ACME.NewNonce())
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+}
+
+func (h *Handler) ACMENewAccount(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Replay-Nonce", h.ACME.NewNonce())
+	w.WriteHeader(http.StatusCreated)
+	respondWithJSON(w, map[string]interface{}{
+		"status": "valid",
+		"orders": "/acme/orders",
+	})
+}
+
+func (h *Handler) ACMENewOrder(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Domains     []string `json:"domains"`
+		Identifiers []struct {
+			Type  string `json:"type"`
+			Value string `json:"value"`
+		} `json:"identifiers"`
+	}
+	if err := decodeJSONBody(w, r, &body); err != nil {
+		return
+	}
+	domains := body.Domains
+	for _, id := range body.Identifiers {
+		if id.Value != "" {
+			domains = append(domains, id.Value)
+		}
+	}
+	order, err := h.ACME.CreateOrder(domains)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	w.Header().Set("Replay-Nonce", h.ACME.NewNonce())
+	w.WriteHeader(http.StatusCreated)
+	respondWithJSON(w, map[string]interface{}{
+		"order":    order,
+		"finalize": "/acme/finalize/" + order.ID,
+	})
+}
+
+func (h *Handler) ACMEFinalizeOrder(w http.ResponseWriter, r *http.Request) {
+	orderID := mux.Vars(r)["id"]
+	var body struct {
+		CSRPEM         string `json:"csr_pem"`
+		IntermediateID string `json:"intermediate_id"`
+		PQCHybrid      bool   `json:"pqc_hybrid"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&body)
+	order, bundle, err := h.ACME.FinalizeOrder(orderID, body.CSRPEM, body.IntermediateID, body.PQCHybrid)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	w.Header().Set("Replay-Nonce", h.ACME.NewNonce())
+	respondWithJSON(w, map[string]interface{}{
+		"order":  order,
+		"bundle": bundle,
+	})
+}
+
+func (h *Handler) ACMEListOrders(w http.ResponseWriter, r *http.Request) {
+	respondWithJSON(w, h.ACME.ListOrders())
 }

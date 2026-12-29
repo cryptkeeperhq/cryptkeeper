@@ -53,11 +53,13 @@ type ManagedKey struct {
 	Usages         []string          `pg:",array" json:"usages"`
 	Origin         string            `pg:",notnull" json:"origin"` // internal, external (BYOK), kmip
 	Tags           map[string]string `pg:",type:jsonb" json:"tags,omitempty"`
-	CreatedBy      string            `json:"created_by"`
-	CreatedAt      time.Time         `json:"created_at"`
-	UpdatedAt      time.Time         `json:"updated_at"`
-	RotatedAt      *time.Time        `json:"rotated_at,omitempty"`
-	DestroyedAt    *time.Time        `json:"destroyed_at,omitempty"`
+	CreatedBy            string            `json:"created_by"`
+	CreatedAt            time.Time         `json:"created_at"`
+	UpdatedAt            time.Time         `json:"updated_at"`
+	RotatedAt            *time.Time        `json:"rotated_at,omitempty"`
+	RotationIntervalDays int               `pg:",use_zero" json:"rotation_interval_days"`
+	NextRotationAt       *time.Time        `json:"next_rotation_at,omitempty"`
+	DestroyedAt          *time.Time        `json:"destroyed_at,omitempty"`
 }
 
 // KeyVersion stores encrypted key material for a specific version of a ManagedKey.
