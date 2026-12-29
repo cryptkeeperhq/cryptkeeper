@@ -105,7 +105,7 @@ export const KmipPage: React.FC = () => {
               <code className="text-cyan-400">{status?.address || 'localhost:5696'}</code>.
             </p>
           ) : (
-            <div className="space-y-2">
+            <div className="space-y-2 max-h-[calc(100vh-410px)] min-h-[320px] overflow-y-auto pr-1">
               {status.recent_operations.map((op, idx) => (
                 <div
                   key={idx}
@@ -137,7 +137,7 @@ export const KmipPage: React.FC = () => {
             <code className="text-slate-300">Locate</code>, <code className="text-slate-300">Get</code>,{' '}
             <code className="text-slate-300">Encrypt</code>, and <code className="text-slate-300">Sign</code>.
           </p>
-          <div className="space-y-2 max-h-64 overflow-y-auto">
+          <div className="space-y-2 max-h-[calc(100vh-410px)] min-h-[320px] overflow-y-auto pr-1">
             {keys.map((k) => (
               <div
                 key={k.id}

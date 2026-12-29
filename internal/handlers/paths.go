@@ -58,7 +58,7 @@ func (h *Handler) GetPathPermissions(w http.ResponseWriter, r *http.Request) {
 
 	pathPermissions := make(map[string]bool)
 	for _, permission := range permissions {
-		pathPermissions[permission] = h.hasRBACPermission(identity.GetUsername(), permission)
+		pathPermissions[permission] = h.hasResourcePermission(identity.GetUsername(), "secret", permission, path.Path)
 	}
 
 	w.Header().Set("Content-Type", "application/json")
@@ -76,6 +76,10 @@ func (h *Handler) CreatePath(w http.ResponseWriter, r *http.Request) {
 	var path models.Path
 	if err := json.NewDecoder(r.Body).Decode(&path); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if !h.hasResourcePermission(actorFromRequest(r), "secret", AccessLevelCreate, path.Path) {
+		http.Error(w, "Access denied by RBAC policy for namespace "+path.Path, http.StatusForbidden)
 		return
 	}
 
@@ -255,6 +259,10 @@ func (h *Handler) UpdatePath(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	if !h.hasResourcePermission(actorFromRequest(r), "secret", AccessLevelCreate, path.Path) {
+		http.Error(w, "Access denied by RBAC policy for namespace "+path.Path, http.StatusForbidden)
+		return
+	}
 
 	existingPath, err := db.GetPathByID(path.ID)
 
@@ -296,8 +304,16 @@ func (h *Handler) ListAllPaths(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	actor := actorFromRequest(r)
+	filtered := make([]models.Path, 0, len(paths))
+	for _, p := range paths {
+		if h.hasResourcePermission(actor, "secret", AccessLevelList, p.Path) {
+			filtered = append(filtered, p)
+		}
+	}
+
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(paths)
+	json.NewEncoder(w).Encode(filtered)
 }
 
 type PathResponse struct {

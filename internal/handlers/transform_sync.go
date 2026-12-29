@@ -55,11 +55,12 @@ func (h *Handler) TransformEncode(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Transformation string `json:"transformation"`
 		Value          string `json:"value"`
+		Tweak          string `json:"tweak"`
 	}
 	if err := decodeJSONBody(w, r, &body); err != nil {
 		return
 	}
-	encoded, err := h.Transform.Encode(body.Transformation, body.Value)
+	encoded, err := h.Transform.EncodeWithTweak(body.Transformation, body.Value, body.Tweak)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -73,17 +74,97 @@ func (h *Handler) TransformDecode(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Transformation string `json:"transformation"`
 		Value          string `json:"value"`
+		Tweak          string `json:"tweak"`
 	}
 	if err := decodeJSONBody(w, r, &body); err != nil {
 		return
 	}
-	decoded, err := h.Transform.Decode(body.Transformation, body.Value)
+	decoded, err := h.Transform.DecodeWithTweak(body.Transformation, body.Value, body.Tweak)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	respondWithJSON(w, map[string]string{
 		"decoded_value": decoded,
+	})
+}
+
+func (h *Handler) TransformBatchEncode(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Items []transform.BatchItem `json:"items"`
+	}
+	if err := decodeJSONBody(w, r, &body); err != nil {
+		return
+	}
+	respondWithJSON(w, map[string]interface{}{
+		"results": h.Transform.BatchEncode(body.Items),
+	})
+}
+
+func (h *Handler) TransformBatchDecode(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Items []transform.BatchItem `json:"items"`
+	}
+	if err := decodeJSONBody(w, r, &body); err != nil {
+		return
+	}
+	respondWithJSON(w, map[string]interface{}{
+		"results": h.Transform.BatchDecode(body.Items),
+	})
+}
+
+func (h *Handler) TransformJSON(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Document   map[string]interface{} `json:"document"`
+		FieldRules map[string]string      `json:"field_rules"`
+		Tweak      string                 `json:"tweak"`
+		Decode     bool                   `json:"decode"`
+	}
+	if err := decodeJSONBody(w, r, &body); err != nil {
+		return
+	}
+	out, err := h.Transform.TransformJSON(body.Document, body.FieldRules, body.Tweak, body.Decode)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	respondWithJSON(w, map[string]interface{}{
+		"document": out,
+	})
+}
+
+func (h *Handler) TransformRedactText(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		KeyID      string `json:"key_id"`
+		Text       string `json:"text"`
+		TTLSeconds int    `json:"ttl_seconds"`
+	}
+	if err := decodeJSONBody(w, r, &body); err != nil {
+		return
+	}
+	res, err := h.Transform.RedactText(body.KeyID, body.Text, body.TTLSeconds)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	respondWithJSON(w, res)
+}
+
+func (h *Handler) TransformRehydrateText(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		KeyID string `json:"key_id"`
+		Text  string `json:"text"`
+	}
+	if err := decodeJSONBody(w, r, &body); err != nil {
+		return
+	}
+	out, err := h.Transform.RehydrateText(body.KeyID, body.Text)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	respondWithJSON(w, map[string]string{
+		"rehydrated_text": out,
 	})
 }
 

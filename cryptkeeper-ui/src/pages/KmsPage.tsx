@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Plus,
   RotateCw,
@@ -13,16 +13,41 @@ import {
   Sparkles,
   AlertCircle,
   KeyRound,
+  Search,
+  Copy,
+  Database,
+  Clock,
+  Layers,
+  Tag,
+  Shield,
+  X,
 } from 'lucide-react';
 import { api } from '../api';
 import { AlgorithmInfo, BackendInfo, ManagedKey } from '../types';
+
+interface KeyVersionItem {
+  id: string;
+  key_id: string;
+  version: number;
+  state: string;
+  created_at: string;
+}
 
 export const KmsPage: React.FC = () => {
   const [keys, setKeys] = useState<ManagedKey[]>([]);
   const [algorithms, setAlgorithms] = useState<AlgorithmInfo[]>([]);
   const [backends, setBackends] = useState<BackendInfo[]>([]);
   const [selected, setSelected] = useState<ManagedKey | null>(null);
-  const [filter, setFilter] = useState<'all' | 'pqc' | 'classical'>('all');
+  const [versions, setVersions] = useState<KeyVersionItem[]>([]);
+
+  // Top filter bar state
+  const [search, setSearch] = useState('');
+  const [filterClass, setFilterClass] = useState<'all' | 'pqc' | 'classical'>('all');
+  const [filterState, setFilterState] = useState<string>('all');
+  const [filterAlg, setFilterAlg] = useState<string>('all');
+  const [filterBackend, setFilterBackend] = useState<string>('all');
+  const [hideDestroyed, setHideDestroyed] = useState<boolean>(false);
+
   const [showCreate, setShowCreate] = useState(false);
 
   // Create form
@@ -66,6 +91,20 @@ export const KmsPage: React.FC = () => {
     load();
   }, []);
 
+  // Load version history whenever selected key changes
+  useEffect(() => {
+    if (!selected) {
+      setVersions([]);
+      return;
+    }
+    api
+      .get<{ key: ManagedKey; versions: KeyVersionItem[] }>(`/kms/keys/${selected.id}`)
+      .then((res) => {
+        setVersions(Array.isArray(res.versions) ? res.versions : []);
+      })
+      .catch(() => setVersions([]));
+  }, [selected?.id, selected?.current_version, selected?.state]);
+
   const resetPlayground = () => {
     setCiphertext('');
     setDecrypted('');
@@ -77,6 +116,11 @@ export const KmsPage: React.FC = () => {
     setPubKeyB64('');
     setError('');
     setNotice('');
+  };
+
+  const copyText = (val: string, label: string) => {
+    navigator.clipboard.writeText(val);
+    setNotice(`Copied ${label} to clipboard`);
   };
 
   const handleCreate = async (e: React.FormEvent) => {
@@ -221,15 +265,63 @@ export const KmsPage: React.FC = () => {
     }
   };
 
-  const filteredKeys = keys.filter((k) => {
-    if (filter === 'pqc') return k.is_pqc;
-    if (filter === 'classical') return !k.is_pqc;
-    return true;
-  });
+  const uniqueAlgs = useMemo(
+    () => Array.from(new Set(keys.map((k) => k.algorithm))).sort(),
+    [keys]
+  );
+  const uniqueBackends = useMemo(
+    () => Array.from(new Set(keys.map((k) => k.backend_type || 'postgres'))).sort(),
+    [keys]
+  );
 
-  const canEncrypt = selected && (selected.key_type === 'symmetric' || selected.key_type === 'kem' || selected.algorithm.startsWith('RSA'));
-  const canSign = selected && (selected.key_type === 'asymmetric' || selected.key_type === 'mac');
-  const canKEM = selected && selected.key_type === 'kem';
+  const filteredKeys = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return keys.filter((k) => {
+      if (filterClass === 'pqc' && !k.is_pqc) return false;
+      if (filterClass === 'classical' && k.is_pqc) return false;
+      if (hideDestroyed && k.state === 'Destroyed') return false;
+      if (filterState !== 'all' && k.state !== filterState) return false;
+      if (filterAlg !== 'all' && k.algorithm !== filterAlg) return false;
+      if (filterBackend !== 'all' && (k.backend_type || 'postgres') !== filterBackend) return false;
+      if (q) {
+        const hay = `${k.name} ${k.id} ${k.algorithm} ${k.created_by || ''} ${k.description || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [keys, search, filterClass, filterState, filterAlg, filterBackend, hideDestroyed]);
+
+  const hasActiveFilters =
+    search !== '' ||
+    filterClass !== 'all' ||
+    filterState !== 'all' ||
+    filterAlg !== 'all' ||
+    filterBackend !== 'all' ||
+    hideDestroyed;
+
+  const clearFilters = () => {
+    setSearch('');
+    setFilterClass('all');
+    setFilterState('all');
+    setFilterAlg('all');
+    setFilterBackend('all');
+    setHideDestroyed(false);
+  };
+
+  const selectedAlgInfo = useMemo(
+    () => algorithms.find((a) => a.name === selected?.algorithm),
+    [algorithms, selected?.algorithm]
+  );
+
+  const canEncrypt =
+    selected &&
+    selected.state === 'Active' &&
+    (selected.key_type === 'symmetric' || selected.key_type === 'kem' || selected.algorithm.startsWith('RSA'));
+  const canSign =
+    selected &&
+    selected.state === 'Active' &&
+    (selected.key_type === 'asymmetric' || selected.key_type === 'mac');
+  const canKEM = selected && selected.state === 'Active' && selected.key_type === 'kem';
 
   const stateBadge = (st: ManagedKey['state']) => {
     switch (st) {
@@ -244,13 +336,15 @@ export const KmsPage: React.FC = () => {
     }
   };
 
+  const fmtDate = (iso?: string) => (iso ? new Date(iso).toLocaleString() : '—');
+
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h2 className="text-xl font-semibold text-white">KMS &amp; Post-Quantum Keys (KMaaS)</h2>
           <p className="text-sm text-slate-400 mt-0.5">
-            Create, rotate, and operate classical &amp; NIST FIPS 203/204 Post-Quantum keys
+            Create, rotate, inspect, and operate classical &amp; NIST FIPS 203/204 Post-Quantum keys
           </p>
         </div>
         <button
@@ -260,6 +354,90 @@ export const KmsPage: React.FC = () => {
           <Plus className="w-4 h-4" />
           New Key
         </button>
+      </div>
+
+      {/* Top Search & Filter Bar */}
+      <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-3.5 flex flex-wrap items-center gap-3">
+        <div className="relative flex-1 min-w-[200px]">
+          <Search className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search keys by name, ID, algorithm, or creator..."
+            className="w-full pl-9 pr-3 py-1.5 bg-slate-950 border border-slate-800 rounded-lg text-xs text-white focus:outline-none focus:border-indigo-500"
+          />
+        </div>
+
+        <div className="flex gap-1 bg-slate-950 p-1 rounded-lg border border-slate-800 text-xs">
+          {(['all', 'pqc', 'classical'] as const).map((f) => (
+            <button
+              key={f}
+              onClick={() => setFilterClass(f)}
+              className={`px-2.5 py-1 rounded-md capitalize transition ${
+                filterClass === f ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              {f === 'pqc' ? 'PQC' : f}
+            </button>
+          ))}
+        </div>
+
+        <select
+          value={filterState}
+          onChange={(e) => setFilterState(e.target.value)}
+          className="px-2.5 py-1.5 bg-slate-950 border border-slate-800 rounded-lg text-xs text-white"
+        >
+          <option value="all">All States</option>
+          <option value="Active">Active</option>
+          <option value="Deactivated">Deactivated</option>
+          <option value="Destroyed">Destroyed</option>
+        </select>
+
+        <select
+          value={filterAlg}
+          onChange={(e) => setFilterAlg(e.target.value)}
+          className="px-2.5 py-1.5 bg-slate-950 border border-slate-800 rounded-lg text-xs text-white"
+        >
+          <option value="all">All Algorithms</option>
+          {uniqueAlgs.map((a) => (
+            <option key={a} value={a}>
+              {a}
+            </option>
+          ))}
+        </select>
+
+        <select
+          value={filterBackend}
+          onChange={(e) => setFilterBackend(e.target.value)}
+          className="px-2.5 py-1.5 bg-slate-950 border border-slate-800 rounded-lg text-xs text-white"
+        >
+          <option value="all">All Backends</option>
+          {uniqueBackends.map((b) => (
+            <option key={b} value={b}>
+              {b}
+            </option>
+          ))}
+        </select>
+
+        <label className="flex items-center gap-1.5 text-xs text-slate-400 cursor-pointer select-none">
+          <input
+            type="checkbox"
+            checked={hideDestroyed}
+            onChange={(e) => setHideDestroyed(e.target.checked)}
+            className="rounded border-slate-700"
+          />
+          Hide Destroyed
+        </label>
+
+        {hasActiveFilters && (
+          <button
+            onClick={clearFilters}
+            className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-300 flex items-center gap-1"
+          >
+            <X className="w-3 h-3" /> Reset
+          </button>
+        )}
       </div>
 
       {notice && (
@@ -303,18 +481,22 @@ export const KmsPage: React.FC = () => {
                 className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-sm text-white focus:outline-none focus:border-indigo-500"
               >
                 <optgroup label="Post-Quantum (NIST FIPS 203 / 204)">
-                  {algorithms.filter((a) => a.is_pqc).map((a) => (
-                    <option key={a.name} value={a.name}>
-                      {a.name} — {a.standard}
-                    </option>
-                  ))}
+                  {algorithms
+                    .filter((a) => a.is_pqc)
+                    .map((a) => (
+                      <option key={a.name} value={a.name}>
+                        {a.name} — {a.standard}
+                      </option>
+                    ))}
                 </optgroup>
                 <optgroup label="Classical">
-                  {algorithms.filter((a) => !a.is_pqc).map((a) => (
-                    <option key={a.name} value={a.name}>
-                      {a.name} — {a.standard}
-                    </option>
-                  ))}
+                  {algorithms
+                    .filter((a) => !a.is_pqc)
+                    .map((a) => (
+                      <option key={a.name} value={a.name}>
+                        {a.name} — {a.standard}
+                      </option>
+                    ))}
                 </optgroup>
               </select>
             </div>
@@ -366,33 +548,23 @@ export const KmsPage: React.FC = () => {
 
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
         {/* Key List */}
-        <div className="xl:col-span-5 bg-slate-900/70 border border-slate-800 rounded-xl p-4 space-y-3">
+        <div className="xl:col-span-5 bg-slate-900/70 border border-slate-800 rounded-xl p-4 flex flex-col space-y-3">
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider">
-              Key Ring ({filteredKeys.length})
+              Key Ring ({filteredKeys.length} of {keys.length})
             </span>
-            <div className="flex gap-1 bg-slate-950 p-1 rounded-lg border border-slate-800 text-xs">
-              {(['all', 'pqc', 'classical'] as const).map((f) => (
-                <button
-                  key={f}
-                  onClick={() => setFilter(f)}
-                  className={`px-2.5 py-1 rounded-md capitalize transition ${
-                    filter === f ? 'bg-slate-800 text-white' : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  {f}
-                </button>
-              ))}
-            </div>
+            <span className="text-[11px] text-slate-500">
+              {keys.filter((k) => k.is_pqc && k.state === 'Active').length} active PQC
+            </span>
           </div>
 
           {filteredKeys.length === 0 ? (
             <div className="text-center py-12 text-slate-500 text-sm">
               <KeyRound className="w-8 h-8 mx-auto mb-2 opacity-40" />
-              No keys match this filter.
+              No keys match the active filters.
             </div>
           ) : (
-            <div className="space-y-2 max-h-[540px] overflow-y-auto pr-1">
+            <div className="space-y-2 flex-1 max-h-[calc(100vh-310px)] min-h-[360px] overflow-y-auto pr-1">
               {filteredKeys.map((k) => (
                 <div
                   key={k.id}
@@ -421,7 +593,9 @@ export const KmsPage: React.FC = () => {
                   </div>
                   <div className="flex items-center justify-between mt-2 text-xs text-slate-400 font-mono">
                     <span>{k.algorithm}</span>
-                    <span>{k.backend_type || 'postgres'} · v{k.current_version}</span>
+                    <span>
+                      {k.backend_type || 'postgres'} · v{k.current_version}
+                    </span>
                   </div>
                 </div>
               ))}
@@ -429,17 +603,18 @@ export const KmsPage: React.FC = () => {
           )}
         </div>
 
-        {/* Selected Key Detail + Interactive Crypto Playground */}
+        {/* Selected Key Detail + Metadata + Versions + Interactive Crypto Playground */}
         <div className="xl:col-span-7 bg-slate-900/70 border border-slate-800 rounded-xl p-5">
           {!selected ? (
             <div className="h-full flex flex-col items-center justify-center py-16 text-slate-500 text-sm">
-              Select a key from the key ring or create a new Post-Quantum key to test live crypto operations.
+              Select a key from the key ring or create a new Post-Quantum key to inspect metadata and test live crypto operations.
             </div>
           ) : (
             <div className="space-y-5">
+              {/* Header & Lifecycle Actions */}
               <div className="flex flex-wrap items-start justify-between gap-3 pb-4 border-b border-slate-800">
-                <div>
-                  <div className="flex items-center gap-2">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
                     <h3 className="text-lg font-semibold text-white">{selected.name}</h3>
                     {selected.is_pqc && (
                       <span className="px-2 py-0.5 rounded-full bg-purple-500/15 text-purple-300 border border-purple-500/30 text-xs font-medium">
@@ -450,9 +625,19 @@ export const KmsPage: React.FC = () => {
                       {selected.state}
                     </span>
                   </div>
-                  <p className="text-xs text-slate-400 font-mono mt-1">
-                    ID: {selected.id} · {selected.algorithm} · v{selected.current_version}
-                  </p>
+                  <div className="flex items-center gap-2 text-xs text-slate-400 font-mono mt-1">
+                    <span className="truncate">ID: {selected.id}</span>
+                    <button
+                      onClick={() => copyText(selected.id, 'Key ID')}
+                      title="Copy Key ID"
+                      className="text-indigo-400 hover:text-indigo-300"
+                    >
+                      <Copy className="w-3 h-3" />
+                    </button>
+                  </div>
+                  {selected.description && (
+                    <p className="text-xs text-slate-400 mt-1.5">{selected.description}</p>
+                  )}
                 </div>
 
                 <div className="flex flex-wrap gap-2">
@@ -491,8 +676,78 @@ export const KmsPage: React.FC = () => {
                 </div>
               </div>
 
+              {/* Rich Key Specification & Metadata Grid */}
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                <div className="p-3 rounded-xl bg-slate-950/70 border border-slate-800/80">
+                  <div className="text-[11px] text-slate-500 flex items-center gap-1">
+                    <Shield className="w-3 h-3 text-indigo-400" /> Algorithm &amp; Standard
+                  </div>
+                  <div className="text-xs font-mono font-semibold text-white mt-1">{selected.algorithm}</div>
+                  <div className="text-[11px] text-slate-400 mt-0.5">
+                    {selectedAlgInfo?.standard || (selected.is_pqc ? 'NIST PQC' : 'Classical')} · {selected.key_type}
+                  </div>
+                </div>
+
+                <div className="p-3 rounded-xl bg-slate-950/70 border border-slate-800/80">
+                  <div className="text-[11px] text-slate-500 flex items-center gap-1">
+                    <Database className="w-3 h-3 text-indigo-400" /> Storage &amp; Tenant
+                  </div>
+                  <div className="text-xs font-mono font-semibold text-white mt-1">
+                    {selected.backend_type || 'postgres'}
+                  </div>
+                  <div className="text-[11px] text-slate-400 mt-0.5 truncate">
+                    tenant:{selected.tenant_id || 'default'} · origin:{selected.origin || 'internal'}
+                  </div>
+                </div>
+
+                <div className="p-3 rounded-xl bg-slate-950/70 border border-slate-800/80">
+                  <div className="text-[11px] text-slate-500 flex items-center gap-1">
+                    <Clock className="w-3 h-3 text-indigo-400" /> Lifecycle
+                  </div>
+                  <div className="text-xs font-semibold text-white mt-1">
+                    v{selected.current_version} · by {selected.created_by || 'system'}
+                  </div>
+                  <div className="text-[11px] text-slate-400 mt-0.5">
+                    Created {fmtDate(selected.created_at)}
+                  </div>
+                </div>
+              </div>
+
+              {/* Allowed Usages + External Ref + CLI Snippet */}
+              <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl bg-slate-950/60 border border-slate-800/80">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] text-slate-500 flex items-center gap-1 mr-1">
+                    <Tag className="w-3 h-3" /> Usages:
+                  </span>
+                  {(selected.usages || []).map((u) => (
+                    <span
+                      key={u}
+                      className="px-2 py-0.5 rounded bg-indigo-500/15 text-indigo-300 border border-indigo-500/30 font-mono text-[10px]"
+                    >
+                      {u}
+                    </span>
+                  ))}
+                  {selected.rotated_at && (
+                    <span className="text-[11px] text-slate-500 ml-2">
+                      Rotated: {fmtDate(selected.rotated_at)}
+                    </span>
+                  )}
+                </div>
+                <button
+                  onClick={() =>
+                    copyText(
+                      `./cryptkeeper-cli kms ${selected.key_type === 'asymmetric' ? 'sign' : 'encrypt'} ${selected.name} "hello"`,
+                      'CLI command'
+                    )
+                  }
+                  className="text-[11px] font-mono text-indigo-400 hover:text-indigo-300 flex items-center gap-1"
+                >
+                  <Copy className="w-3 h-3" /> Copy CLI
+                </button>
+              </div>
+
               {/* Crypto Playground */}
-              <div className="space-y-4">
+              <div className="space-y-4 pt-2 border-t border-slate-800/80">
                 <div className="flex items-center justify-between">
                   <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
                     Live Cryptographic Playground
@@ -507,24 +762,40 @@ export const KmsPage: React.FC = () => {
                   )}
                 </div>
 
+                {selected.state !== 'Active' && (
+                  <div className="p-3 rounded-lg bg-amber-500/10 border border-amber-500/30 text-xs text-amber-300">
+                    This key is <strong>{selected.state}</strong>. Activate the key to run live encrypt/sign/KEM operations.
+                  </div>
+                )}
+
                 {pubKeyB64 && (
                   <div className="p-3 rounded-lg bg-slate-950 border border-slate-800">
-                    <div className="text-[11px] text-slate-400 mb-1">Public Key (Base64)</div>
+                    <div className="flex items-center justify-between mb-1">
+                      <span className="text-[11px] text-slate-400">Public Key (Base64)</span>
+                      <button
+                        onClick={() => copyText(pubKeyB64, 'Public Key')}
+                        className="text-[11px] text-indigo-400 flex items-center gap-1"
+                      >
+                        <Copy className="w-3 h-3" /> Copy
+                      </button>
+                    </div>
                     <div className="font-mono text-xs text-slate-300 break-all max-h-24 overflow-y-auto">
                       {pubKeyB64}
                     </div>
                   </div>
                 )}
 
-                <div>
-                  <label className="block text-xs text-slate-400 mb-1">Payload / Message</label>
-                  <textarea
-                    rows={2}
-                    value={inputText}
-                    onChange={(e) => setInputText(e.target.value)}
-                    className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-sm font-mono text-white focus:outline-none focus:border-indigo-500"
-                  />
-                </div>
+                {selected.state === 'Active' && (
+                  <div>
+                    <label className="block text-xs text-slate-400 mb-1">Payload / Message</label>
+                    <textarea
+                      rows={2}
+                      value={inputText}
+                      onChange={(e) => setInputText(e.target.value)}
+                      className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-sm font-mono text-white focus:outline-none focus:border-indigo-500"
+                    />
+                  </div>
+                )}
 
                 {canEncrypt && (
                   <div className="space-y-2">
@@ -635,6 +906,38 @@ export const KmsPage: React.FC = () => {
                         {verifyResult ? '✓ Signature is cryptographically valid' : '✗ Invalid signature'}
                       </div>
                     )}
+                  </div>
+                )}
+              </div>
+
+              {/* Key Version History */}
+              <div className="pt-3 border-t border-slate-800/80 space-y-2">
+                <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
+                  <Layers className="w-3.5 h-3.5 text-indigo-400" /> Key Version History ({versions.length || selected.current_version})
+                </h4>
+                {versions.length === 0 ? (
+                  <p className="text-xs text-slate-500">
+                    Current primary version: <span className="font-mono text-slate-300">v{selected.current_version}</span>
+                  </p>
+                ) : (
+                  <div className="space-y-1.5 max-h-40 overflow-y-auto pr-1">
+                    {versions.map((v) => (
+                      <div
+                        key={v.id}
+                        className="px-3 py-2 rounded-lg bg-slate-950/70 border border-slate-800/80 flex items-center justify-between text-xs"
+                      >
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono font-semibold text-white">v{v.version}</span>
+                          {v.version === selected.current_version && (
+                            <span className="px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-300 border border-indigo-500/30 text-[10px] font-semibold">
+                              PRIMARY
+                            </span>
+                          )}
+                          <span className="text-slate-500 font-mono text-[11px]">{v.state || selected.state}</span>
+                        </div>
+                        <span className="text-[11px] text-slate-500">{fmtDate(v.created_at)}</span>
+                      </div>
+                    ))}
                   </div>
                 )}
               </div>

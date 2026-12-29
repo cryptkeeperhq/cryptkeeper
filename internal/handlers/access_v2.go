@@ -35,10 +35,13 @@ func (h *Handler) ListRoleBindings(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) CreateRoleBinding(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		TenantID      string `json:"tenant_id"`
-		PrincipalType string `json:"principal_type"`
-		PrincipalID   string `json:"principal_id"`
-		Role          string `json:"role"`
+		TenantID         string   `json:"tenant_id"`
+		PrincipalType    string   `json:"principal_type"`
+		PrincipalID      string   `json:"principal_id"`
+		Role             string   `json:"role"`
+		ResourceType     string   `json:"resource_type"`
+		ResourcePatterns []string `json:"resource_patterns"`
+		Actions          []string `json:"actions"`
 	}
 	if err := decodeJSONBody(w, r, &body); err != nil {
 		return
@@ -53,25 +56,39 @@ func (h *Handler) CreateRoleBinding(w http.ResponseWriter, r *http.Request) {
 	if body.PrincipalType == "" {
 		body.PrincipalType = "user"
 	}
+	if body.ResourceType == "" {
+		body.ResourceType = defaultResourceTypeForRole(body.Role)
+	}
+	patterns := normalizeStringSlice(body.ResourcePatterns)
+	if len(patterns) == 0 {
+		patterns = []string{"*"}
+	}
+	actions := normalizeStringSlice(body.Actions)
 
 	b := &models.RoleBinding{
-		ID:            uuid.New().String(),
-		TenantID:      body.TenantID,
-		PrincipalType: body.PrincipalType,
-		PrincipalID:   body.PrincipalID,
-		Role:          body.Role,
-		CreatedBy:     actorFromRequest(r),
-		CreatedAt:     time.Now().UTC(),
+		ID:               uuid.New().String(),
+		TenantID:         body.TenantID,
+		PrincipalType:    body.PrincipalType,
+		PrincipalID:      body.PrincipalID,
+		Role:             body.Role,
+		ResourceType:     body.ResourceType,
+		ResourcePatterns: patterns,
+		Actions:          actions,
+		CreatedBy:        actorFromRequest(r),
+		CreatedAt:        time.Now().UTC(),
 	}
 	if _, err := h.DB.Model(b).Insert(); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 	_ = h.logAction(b.CreatedBy, "rbac_create_binding", &b.ID, map[string]interface{}{
-		"principal_type": b.PrincipalType,
-		"principal_id":   b.PrincipalID,
-		"role":           b.Role,
-		"tenant_id":      b.TenantID,
+		"principal_type":    b.PrincipalType,
+		"principal_id":      b.PrincipalID,
+		"role":              b.Role,
+		"tenant_id":         b.TenantID,
+		"resource_type":     b.ResourceType,
+		"resource_patterns": b.ResourcePatterns,
+		"actions":           b.Actions,
 	})
 	w.WriteHeader(http.StatusCreated)
 	respondWithJSON(w, b)
@@ -101,10 +118,13 @@ func (h *Handler) ListServiceTokens(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) CreateServiceToken(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Name      string `json:"name"`
-		TenantID  string `json:"tenant_id"`
-		Role      string `json:"role"`
-		TTLDays   int    `json:"ttl_days"`
+		Name             string   `json:"name"`
+		TenantID         string   `json:"tenant_id"`
+		Role             string   `json:"role"`
+		ResourceType     string   `json:"resource_type"`
+		ResourcePatterns []string `json:"resource_patterns"`
+		Actions          []string `json:"actions"`
+		TTLDays          int      `json:"ttl_days"`
 	}
 	if err := decodeJSONBody(w, r, &body); err != nil {
 		return
@@ -119,6 +139,14 @@ func (h *Handler) CreateServiceToken(w http.ResponseWriter, r *http.Request) {
 	if body.Role == "" {
 		body.Role = models.RoleKMSOperator
 	}
+	if body.ResourceType == "" {
+		body.ResourceType = defaultResourceTypeForRole(body.Role)
+	}
+	patterns := normalizeStringSlice(body.ResourcePatterns)
+	if len(patterns) == 0 {
+		patterns = []string{"*"}
+	}
+	actions := normalizeStringSlice(body.Actions)
 
 	rawBytes := make([]byte, 24)
 	if _, err := rand.Read(rawBytes); err != nil {
@@ -133,25 +161,31 @@ func (h *Handler) CreateServiceToken(w http.ResponseWriter, r *http.Request) {
 	}
 
 	tok := &models.ServiceToken{
-		ID:        uuid.New().String(),
-		Name:      body.Name,
-		TenantID:  body.TenantID,
-		Role:      body.Role,
-		TokenHash: hashServiceToken(rawToken),
-		Prefix:    rawToken[:14] + "…",
-		Revoked:   false,
-		ExpiresAt: exp,
-		CreatedBy: actorFromRequest(r),
-		CreatedAt: time.Now().UTC(),
+		ID:               uuid.New().String(),
+		Name:             body.Name,
+		TenantID:         body.TenantID,
+		Role:             body.Role,
+		ResourceType:     body.ResourceType,
+		ResourcePatterns: patterns,
+		Actions:          actions,
+		TokenHash:        hashServiceToken(rawToken),
+		Prefix:           rawToken[:14] + "…",
+		Revoked:          false,
+		ExpiresAt:        exp,
+		CreatedBy:        actorFromRequest(r),
+		CreatedAt:        time.Now().UTC(),
 	}
 	if _, err := h.DB.Model(tok).Insert(); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 	_ = h.logAction(tok.CreatedBy, "rbac_create_token", &tok.ID, map[string]interface{}{
-		"name":      tok.Name,
-		"role":      tok.Role,
-		"tenant_id": tok.TenantID,
+		"name":              tok.Name,
+		"role":              tok.Role,
+		"tenant_id":         tok.TenantID,
+		"resource_type":     tok.ResourceType,
+		"resource_patterns": tok.ResourcePatterns,
+		"actions":           tok.Actions,
 	})
 	w.WriteHeader(http.StatusCreated)
 	respondWithJSON(w, map[string]interface{}{

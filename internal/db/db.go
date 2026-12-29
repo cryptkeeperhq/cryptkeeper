@@ -113,12 +113,24 @@ func createSchema(db *pg.DB) error {
 		}
 	}
 
-	// Idempotent column migrations for upgraded managed_keys table
+	// Idempotent column migrations for upgraded tables
 	migrations := []string{
 		`ALTER TABLE managed_keys ADD COLUMN IF NOT EXISTS tenant_id text NOT NULL DEFAULT 'default'`,
 		`ALTER TABLE managed_keys ADD COLUMN IF NOT EXISTS backend_id text NOT NULL DEFAULT 'postgres'`,
 		`ALTER TABLE managed_keys ADD COLUMN IF NOT EXISTS backend_type text NOT NULL DEFAULT 'postgres'`,
 		`ALTER TABLE managed_keys ADD COLUMN IF NOT EXISTS external_ref text`,
+		`ALTER TABLE transformations ADD COLUMN IF NOT EXISTS algorithm text DEFAULT 'ff1'`,
+		`ALTER TABLE transformations ADD COLUMN IF NOT EXISTS keep_first integer NOT NULL DEFAULT 0`,
+		`ALTER TABLE transformations ADD COLUMN IF NOT EXISTS convergent boolean NOT NULL DEFAULT false`,
+		`ALTER TABLE transformations ADD COLUMN IF NOT EXISTS ttl_seconds integer NOT NULL DEFAULT 0`,
+		`ALTER TABLE token_records ADD COLUMN IF NOT EXISTS value_hash text`,
+		`ALTER TABLE token_records ADD COLUMN IF NOT EXISTS expires_at timestamptz`,
+		`ALTER TABLE role_bindings ADD COLUMN IF NOT EXISTS resource_type text DEFAULT '*'`,
+		`ALTER TABLE role_bindings ADD COLUMN IF NOT EXISTS resource_patterns jsonb`,
+		`ALTER TABLE role_bindings ADD COLUMN IF NOT EXISTS actions jsonb`,
+		`ALTER TABLE service_tokens ADD COLUMN IF NOT EXISTS resource_type text DEFAULT '*'`,
+		`ALTER TABLE service_tokens ADD COLUMN IF NOT EXISTS resource_patterns jsonb`,
+		`ALTER TABLE service_tokens ADD COLUMN IF NOT EXISTS actions jsonb`,
 		`INSERT INTO tenants (id, name, description, default_backend_id, created_at) VALUES ('default', 'Default Tenant', 'Primary KMaaS tenant', 'postgres', NOW()) ON CONFLICT (id) DO NOTHING`,
 		`INSERT INTO role_bindings (id, tenant_id, principal_type, principal_id, role, created_by, created_at) VALUES ('bootstrap-admin', 'default', 'user', 'admin', 'admin', 'system', NOW()) ON CONFLICT (id) DO NOTHING`,
 	}

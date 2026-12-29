@@ -295,7 +295,7 @@ func (h *Handler) NewHandler() *mux.Router {
 	ekmRouter.Handle("/{id}/wrap", http.HandlerFunc(h.EKMWrap)).Methods("POST")
 	ekmRouter.Handle("/{id}/unwrap", http.HandlerFunc(h.EKMUnwrap)).Methods("POST")
 
-	// Transform Engine (FPE, Masking, Tokenization on top of KMS keys)
+	// Transform Engine (NIST FF1 FPE, Blind Index, Masking, Tokenization, Batch/JSON, LLM Redaction)
 	transformRouter := authRouter.PathPrefix("/transform").Subrouter()
 	transformRouter.Handle("/templates", http.HandlerFunc(h.ListTransformTemplates)).Methods("GET")
 	transformRouter.Handle("/transformations", http.HandlerFunc(h.ListTransformations)).Methods("GET")
@@ -303,6 +303,11 @@ func (h *Handler) NewHandler() *mux.Router {
 	transformRouter.Handle("/transformations/{id}", http.HandlerFunc(h.DeleteTransformation)).Methods("DELETE")
 	transformRouter.Handle("/encode", http.HandlerFunc(h.TransformEncode)).Methods("POST")
 	transformRouter.Handle("/decode", http.HandlerFunc(h.TransformDecode)).Methods("POST")
+	transformRouter.Handle("/batch/encode", http.HandlerFunc(h.TransformBatchEncode)).Methods("POST")
+	transformRouter.Handle("/batch/decode", http.HandlerFunc(h.TransformBatchDecode)).Methods("POST")
+	transformRouter.Handle("/json", http.HandlerFunc(h.TransformJSON)).Methods("POST")
+	transformRouter.Handle("/redact", http.HandlerFunc(h.TransformRedactText)).Methods("POST")
+	transformRouter.Handle("/rehydrate", http.HandlerFunc(h.TransformRehydrateText)).Methods("POST")
 
 	// Event-Driven External Secrets Sync
 	syncRouter := authRouter.PathPrefix("/sync").Subrouter()

@@ -29,19 +29,37 @@ import { WalAuditPage } from './pages/WalAuditPage';
 import { GuideSidebar } from './components/GuideSidebar';
 import { CliDrawer } from './components/CliDrawer';
 
-const NAV = [
-  { id: 'overview', label: 'Overview', icon: LayoutDashboard },
-  { id: 'kms', label: 'KMS & PQC Keys', icon: KeyRound },
-  { id: 'transform', label: 'Transform (FPE)', icon: Shuffle },
-  { id: 'backends', label: 'Storage Backends', icon: Database },
-  { id: 'pki', label: 'PKI & Sub-CAs', icon: Award },
-  { id: 'kmip', label: 'KMIP Server', icon: Network },
-  { id: 'secrets', label: 'Secrets Vault', icon: FolderKey },
-  { id: 'access', label: 'Access & RBAC', icon: Users },
-  { id: 'wal', label: 'WAL & Audit', icon: HardDrive },
+const NAV_GROUPS = [
+  {
+    label: 'Platform',
+    items: [{ id: 'overview', label: 'Overview', icon: LayoutDashboard }],
+  },
+  {
+    label: 'Key Management',
+    items: [
+      { id: 'kms', label: 'KMS & PQC Keys', icon: KeyRound },
+      { id: 'kmip', label: 'KMIP Server', icon: Network },
+      { id: 'transform', label: 'Transform (FPE)', icon: Shuffle },
+      { id: 'backends', label: 'Storage Backends', icon: Database },
+    ],
+  },
+  {
+    label: 'Secrets & PKI',
+    items: [
+      { id: 'secrets', label: 'Secrets Vault', icon: FolderKey },
+      { id: 'pki', label: 'PKI & Sub-CAs', icon: Award },
+    ],
+  },
+  {
+    label: 'Governance',
+    items: [
+      { id: 'access', label: 'Access & RBAC', icon: Users },
+      { id: 'wal', label: 'WAL & Audit', icon: HardDrive },
+    ],
+  },
 ];
 
-const VALID_TABS = new Set(NAV.map((n) => n.id));
+const VALID_TABS = new Set(NAV_GROUPS.flatMap((g) => g.items.map((n) => n.id)));
 
 function getTabFromHash(): string {
   const raw = window.location.hash.replace(/^#\/?/, '').split('?')[0];
@@ -118,20 +136,27 @@ export default function App() {
           </div>
         </div>
 
-        <nav className="flex-1 p-3 space-y-1 overflow-y-auto">
-          {NAV.map(({ id, label, icon: Icon }) => (
-            <button
-              key={id}
-              onClick={() => setTab(id)}
-              className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition ${
-                tab === id
-                  ? 'bg-indigo-600/15 text-indigo-300 border border-indigo-500/30'
-                  : 'text-slate-400 hover:text-white hover:bg-slate-800/60 border border-transparent'
-              }`}
-            >
-              <Icon className="w-4 h-4" />
-              <span>{label}</span>
-            </button>
+        <nav className="flex-1 p-3 space-y-5 overflow-y-auto">
+          {NAV_GROUPS.map((group) => (
+            <div key={group.label} className="space-y-1">
+              <div className="px-3 pb-1 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                {group.label}
+              </div>
+              {group.items.map(({ id, label, icon: Icon }) => (
+                <button
+                  key={id}
+                  onClick={() => setTab(id)}
+                  className={`w-full flex items-center gap-3 px-3 py-2 rounded-xl text-sm font-medium transition ${
+                    tab === id
+                      ? 'bg-indigo-600/15 text-indigo-300 border border-indigo-500/30'
+                      : 'text-slate-400 hover:text-white hover:bg-slate-800/60 border border-transparent'
+                  }`}
+                >
+                  <Icon className="w-4 h-4 shrink-0" />
+                  <span>{label}</span>
+                </button>
+              ))}
+            </div>
           ))}
         </nav>
 

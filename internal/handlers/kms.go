@@ -30,7 +30,14 @@ func (h *Handler) ListKMSKeys(w http.ResponseWriter, r *http.Request) {
 		respondWithError(w, err)
 		return
 	}
-	respondWithJSON(w, keys)
+	actor := actorFromRequest(r)
+	filtered := make([]models.ManagedKey, 0, len(keys))
+	for _, k := range keys {
+		if h.hasResourcePermissionAny(actor, "kms", AccessLevelList, k.Name, k.ID) {
+			filtered = append(filtered, k)
+		}
+	}
+	respondWithJSON(w, filtered)
 }
 
 func (h *Handler) CreateKMSKey(w http.ResponseWriter, r *http.Request) {
@@ -39,6 +46,10 @@ func (h *Handler) CreateKMSKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.CreatedBy = actorFromRequest(r)
+	if !h.hasResourcePermission(req.CreatedBy, "kms", AccessLevelCreate, req.Name) {
+		http.Error(w, "Access denied by RBAC policy for KMS key "+req.Name, http.StatusForbidden)
+		return
+	}
 	key, err := h.KMS.CreateKey(req)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -96,8 +107,24 @@ func (h *Handler) ImportKMSKey(w http.ResponseWriter, r *http.Request) {
 	respondWithJSON(w, key)
 }
 
+func (h *Handler) checkKMSKeyAccess(w http.ResponseWriter, r *http.Request, idOrName, action string) bool {
+	actor := actorFromRequest(r)
+	targets := []string{idOrName}
+	if k, err := h.KMS.GetKey(idOrName); err == nil && k != nil {
+		targets = append(targets, k.Name, k.ID)
+	}
+	if !h.hasResourcePermissionAny(actor, "kms", action, targets...) {
+		http.Error(w, "Access denied by RBAC policy for KMS key "+idOrName, http.StatusForbidden)
+		return false
+	}
+	return true
+}
+
 func (h *Handler) GetKMSKey(w http.ResponseWriter, r *http.Request) {
 	id := mux.Vars(r)["id"]
+	if !h.checkKMSKeyAccess(w, r, id, AccessLevelRead) {
+		return
+	}
 	key, err := h.KMS.GetKey(id)
 	if err != nil {
 		if errors.Is(err, kms.ErrKeyNotFound) {
@@ -132,6 +159,9 @@ func (h *Handler) GetKMSPublicKey(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) RotateKMSKey(w http.ResponseWriter, r *http.Request) {
 	id := mux.Vars(r)["id"]
+	if !h.checkKMSKeyAccess(w, r, id, "rotate") {
+		return
+	}
 	actor := actorFromRequest(r)
 	key, err := h.KMS.RotateKey(id, actor)
 	if err != nil {
@@ -147,6 +177,9 @@ func (h *Handler) RotateKMSKey(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) UpdateKMSKeyState(w http.ResponseWriter, r *http.Request) {
 	id := mux.Vars(r)["id"]
+	if !h.checkKMSKeyAccess(w, r, id, AccessLevelUpdate) {
+		return
+	}
 	var body struct {
 		State models.KeyState `json:"state"`
 	}
@@ -168,6 +201,9 @@ func (h *Handler) UpdateKMSKeyState(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) KMSEncrypt(w http.ResponseWriter, r *http.Request) {
 	id := mux.Vars(r)["id"]
+	if !h.checkKMSKeyAccess(w, r, id, "encrypt") {
+		return
+	}
 	var body struct {
 		Plaintext string `json:"plaintext"`
 		AAD       string `json:"aad,omitempty"`
@@ -188,6 +224,9 @@ func (h *Handler) KMSEncrypt(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) KMSDecrypt(w http.ResponseWriter, r *http.Request) {
 	id := mux.Vars(r)["id"]
+	if !h.checkKMSKeyAccess(w, r, id, "decrypt") {
+		return
+	}
 	var body struct {
 		Ciphertext string `json:"ciphertext"`
 		AAD        string `json:"aad,omitempty"`
@@ -207,6 +246,9 @@ func (h *Handler) KMSDecrypt(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) KMSEncapsulate(w http.ResponseWriter, r *http.Request) {
 	id := mux.Vars(r)["id"]
+	if !h.checkKMSKeyAccess(w, r, id, "encrypt") {
+		return
+	}
 	ct, ss, ver, err := h.KMS.Encapsulate(id)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -221,6 +263,9 @@ func (h *Handler) KMSEncapsulate(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) KMSDecapsulate(w http.ResponseWriter, r *http.Request) {
 	id := mux.Vars(r)["id"]
+	if !h.checkKMSKeyAccess(w, r, id, "decrypt") {
+		return
+	}
 	var body struct {
 		CiphertextB64 string `json:"ciphertext_b64"`
 		Version       int    `json:"version,omitempty"`
@@ -245,6 +290,9 @@ func (h *Handler) KMSDecapsulate(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) KMSSign(w http.ResponseWriter, r *http.Request) {
 	id := mux.Vars(r)["id"]
+	if !h.checkKMSKeyAccess(w, r, id, "sign") {
+		return
+	}
 	var body struct {
 		Message string `json:"message"`
 	}

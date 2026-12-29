@@ -54,28 +54,35 @@ func BuiltInRoles() []RoleSpec {
 	}
 }
 
-// RoleBinding assigns a built-in role to a User, Service Token, or mTLS/KMIP Certificate within a Tenant.
+// RoleBinding assigns a built-in role to a User, Service Token, or mTLS/KMIP Certificate
+// within a Tenant, optionally scoped to specific resource patterns (namespaces, keys, Sub-CAs) and actions.
 type RoleBinding struct {
-	ID            string    `pg:",pk" json:"id"`
-	TenantID      string    `pg:",notnull" json:"tenant_id"`
-	PrincipalType string    `pg:",notnull" json:"principal_type"` // user, service_token, mtls_cert
-	PrincipalID   string    `pg:",notnull" json:"principal_id"`   // username, token name/id, or cert CN
-	Role          string    `pg:",notnull" json:"role"`
-	CreatedBy     string    `json:"created_by"`
-	CreatedAt     time.Time `json:"created_at"`
+	ID               string    `pg:",pk" json:"id"`
+	TenantID         string    `pg:",notnull" json:"tenant_id"`
+	PrincipalType    string    `pg:",notnull" json:"principal_type"` // user, service_token, mtls_cert
+	PrincipalID      string    `pg:",notnull" json:"principal_id"`   // username, token name/id, or cert CN
+	Role             string    `pg:",notnull" json:"role"`
+	ResourceType     string    `json:"resource_type,omitempty"`                     // "*", "secret", "kms", "pki", "transform"
+	ResourcePatterns []string  `pg:",type:jsonb" json:"resource_patterns,omitempty"` // e.g. ["/projects/foo/*"], ["prod-pqc-*"], ["*"]
+	Actions          []string  `pg:",type:jsonb" json:"actions,omitempty"`           // optional action restriction e.g. ["read","list"] or ["encrypt","decrypt"]
+	CreatedBy        string    `json:"created_by"`
+	CreatedAt        time.Time `json:"created_at"`
 }
 
 // ServiceToken is a machine/workload bearer token ("ck_tok_...") hashed with SHA-256 at rest.
 type ServiceToken struct {
-	ID         string     `pg:",pk" json:"id"`
-	Name       string     `pg:",unique,notnull" json:"name"`
-	TenantID   string     `pg:",notnull" json:"tenant_id"`
-	Role       string     `pg:",notnull" json:"role"`
-	TokenHash  string     `pg:",unique,notnull" json:"-"`
-	Prefix     string     `pg:",notnull" json:"prefix"` // e.g. "ck_tok_a1b2"
-	Revoked    bool       `pg:",use_zero" json:"revoked"`
-	ExpiresAt  *time.Time `json:"expires_at,omitempty"`
-	LastUsedAt *time.Time `json:"last_used_at,omitempty"`
-	CreatedBy  string     `json:"created_by"`
-	CreatedAt  time.Time  `json:"created_at"`
+	ID               string     `pg:",pk" json:"id"`
+	Name             string     `pg:",unique,notnull" json:"name"`
+	TenantID         string     `pg:",notnull" json:"tenant_id"`
+	Role             string     `pg:",notnull" json:"role"`
+	ResourceType     string     `json:"resource_type,omitempty"`
+	ResourcePatterns []string   `pg:",type:jsonb" json:"resource_patterns,omitempty"`
+	Actions          []string   `pg:",type:jsonb" json:"actions,omitempty"`
+	TokenHash        string     `pg:",unique,notnull" json:"-"`
+	Prefix           string     `pg:",notnull" json:"prefix"` // e.g. "ck_tok_a1b2"
+	Revoked          bool       `pg:",use_zero" json:"revoked"`
+	ExpiresAt        *time.Time `json:"expires_at,omitempty"`
+	LastUsedAt       *time.Time `json:"last_used_at,omitempty"`
+	CreatedBy        string     `json:"created_by"`
+	CreatedAt        time.Time  `json:"created_at"`
 }

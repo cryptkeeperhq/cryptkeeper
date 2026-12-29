@@ -233,7 +233,7 @@ export const CliDrawer: React.FC<Props> = ({ tab }) => {
   };
 
   return (
-    <div className="shrink-0 bg-slate-950 border-t border-slate-800/90">
+    <div className="cli-drawer-dark shrink-0 bg-slate-950 border-t border-slate-800/90">
       {/* Slim Always-Visible Bar with Context-Aware CLI Chips */}
       <div className="px-4 py-2 bg-slate-900/80 flex items-center justify-between gap-3">
         <div className="flex items-center gap-2.5 min-w-0 overflow-x-auto">

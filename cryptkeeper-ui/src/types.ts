@@ -243,6 +243,9 @@ export interface RoleBinding {
   principal_type: 'user' | 'service_token' | 'mtls_cert';
   principal_id: string;
   role: string;
+  resource_type?: string;
+  resource_patterns?: string[];
+  actions?: string[];
   created_by: string;
   created_at: string;
 }
@@ -252,6 +255,9 @@ export interface ServiceToken {
   name: string;
   tenant_id: string;
   role: string;
+  resource_type?: string;
+  resource_patterns?: string[];
+  actions?: string[];
   prefix: string;
   revoked: boolean;
   expires_at?: string;

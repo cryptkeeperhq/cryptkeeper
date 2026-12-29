@@ -5,7 +5,7 @@
 @layer base {
   html,
   body {
-    font-family: 'Outfit', system-ui, -apple-system, sans-serif;
+    font-family: 'Murecho', system-ui, -apple-system, sans-serif;
     @apply bg-slate-950 text-slate-100 transition-colors duration-200;
   }
 
@@ -94,12 +94,12 @@ html.light .text-slate-500 {
 
 html.light .text-indigo-300,
 html.light .text-indigo-400 {
-  color: #4f46e5 !important;
+  color: #0078d4 !important;
 }
 
 html.light .text-purple-300,
 html.light .text-purple-400 {
-  color: #7c3aed !important;
+  color: #0063b1 !important;
 }
 
 html.light .text-emerald-300,
@@ -128,4 +128,60 @@ html.light textarea {
   background-color: #ffffff !important;
   color: #0f172a !important;
   border-color: #cbd5e1 !important;
+}
+
+/* Keep the bottom CLI Terminal Drawer permanently dark in both themes */
+html.light .cli-drawer-dark,
+html.light .cli-drawer-dark .bg-slate-950 {
+  background-color: #020617 !important;
+  color: #e2e8f0 !important;
+}
+
+html.light .cli-drawer-dark .bg-slate-900\/80,
+html.light .cli-drawer-dark .bg-slate-900\/60 {
+  background-color: #0f172a !important;
+}
+
+html.light .cli-drawer-dark .border-slate-800,
+html.light .cli-drawer-dark .border-slate-800\/90,
+html.light .cli-drawer-dark .border-slate-800\/80 {
+  border-color: #1e293b !important;
+}
+
+html.light .cli-drawer-dark .text-white {
+  color: #ffffff !important;
+}
+
+html.light .cli-drawer-dark .text-slate-200 {
+  color: #e2e8f0 !important;
+}
+
+html.light .cli-drawer-dark .text-slate-300 {
+  color: #cbd5e1 !important;
+}
+
+html.light .cli-drawer-dark .text-slate-400 {
+  color: #94a3b8 !important;
+}
+
+html.light .cli-drawer-dark .text-slate-500 {
+  color: #64748b !important;
+}
+
+html.light .cli-drawer-dark .text-indigo-300 {
+  color: #71afe5 !important;
+}
+
+html.light .cli-drawer-dark .text-emerald-400 {
+  color: #34d399 !important;
+}
+
+html.light .cli-drawer-dark .text-red-400 {
+  color: #f87171 !important;
+}
+
+html.light .cli-drawer-dark input {
+  background-color: transparent !important;
+  color: #ffffff !important;
+  border-color: transparent !important;
 }

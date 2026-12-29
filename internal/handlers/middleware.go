@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"path"
 	"strings"
 	"time"
 
@@ -112,7 +113,7 @@ func (h *Handler) Authenticate(next http.Handler) http.Handler {
 	})
 }
 
-// CheckPermission enforces unified Tenant RBAC (replaces legacy path-scoped HCL policies).
+// CheckPermission enforces unified Resource-Scoped RBAC on Secrets & Namespaces.
 func (h *Handler) CheckPermission(permission string, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		identity, ok := r.Context().Value("identity").(utils.Identity)
@@ -121,8 +122,9 @@ func (h *Handler) CheckPermission(permission string, next http.Handler) http.Han
 			return
 		}
 
-		if !h.hasRBACPermission(identity.GetUsername(), permission) {
-			http.Error(w, "Access denied by RBAC policy", http.StatusForbidden)
+		targetPath := r.URL.Query().Get("path")
+		if !h.hasResourcePermission(identity.GetUsername(), "secret", permission, targetPath) {
+			http.Error(w, fmt.Sprintf("Access denied by RBAC policy (%s on %s)", permission, targetPath), http.StatusForbidden)
 			return
 		}
 
@@ -131,14 +133,33 @@ func (h *Handler) CheckPermission(permission string, next http.Handler) http.Han
 }
 
 func (h *Handler) hasRBACPermission(username, permission string) bool {
-	// Service tokens carry their role directly
+	return h.hasResourcePermission(username, "secret", permission, "*")
+}
+
+func (h *Handler) hasResourcePermission(username, resourceType, action, target string) bool {
+	return h.hasResourcePermissionAny(username, resourceType, action, target)
+}
+
+func (h *Handler) hasResourcePermissionAny(username, resourceType, action string, targets ...string) bool {
+	// Service tokens carry their role & resource scope directly
 	if strings.HasPrefix(username, "token:") {
 		tokName := strings.TrimPrefix(username, "token:")
 		var tok models.ServiceToken
 		if err := h.DB.Model(&tok).Where("name = ? AND revoked = false", tokName).First(); err != nil {
 			return false
 		}
-		return roleAllows(tok.Role, permission)
+		b := models.RoleBinding{
+			Role:             tok.Role,
+			ResourceType:     tok.ResourceType,
+			ResourcePatterns: tok.ResourcePatterns,
+			Actions:          tok.Actions,
+		}
+		for _, tgt := range targets {
+			if BindingAllows(b, resourceType, action, tgt) {
+				return true
+			}
+		}
+		return false
 	}
 
 	var bindings []models.RoleBinding
@@ -149,24 +170,129 @@ func (h *Handler) hasRBACPermission(username, permission string) bool {
 	}
 
 	for _, b := range bindings {
-		if roleAllows(b.Role, permission) {
+		for _, tgt := range targets {
+			if BindingAllows(b, resourceType, action, tgt) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func defaultResourceTypeForRole(role string) string {
+	switch role {
+	case models.RoleSecretsEditor:
+		return "secret"
+	case models.RoleKMSOperator:
+		return "kms"
+	case models.RolePKIOperator:
+		return "pki"
+	default:
+		return "*"
+	}
+}
+
+func normalizeStringSlice(in []string) []string {
+	out := make([]string, 0, len(in))
+	for _, s := range in {
+		trimmed := strings.TrimSpace(s)
+		if trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	return out
+}
+
+// BindingAllows evaluates whether a single RoleBinding permits (resourceType, action, target).
+func BindingAllows(b models.RoleBinding, resourceType, action, target string) bool {
+	if b.Role == models.RoleAdmin && (b.ResourceType == "" || b.ResourceType == "*") && (len(b.ResourcePatterns) == 0 || (len(b.ResourcePatterns) == 1 && b.ResourcePatterns[0] == "*")) && len(b.Actions) == 0 {
+		return true
+	}
+
+	// 1. Check resource type
+	effectiveType := b.ResourceType
+	if effectiveType == "" {
+		effectiveType = defaultResourceTypeForRole(b.Role)
+	}
+	if effectiveType != "*" && effectiveType != resourceType {
+		// kms-operator also covers transform when resourceType == "transform" and effectiveType == "kms"
+		if !(effectiveType == "kms" && resourceType == "transform") {
+			return false
+		}
+	}
+
+	// 2. Check action (explicit Actions override role defaults for least-privilege scoping)
+	if len(b.Actions) > 0 {
+		allowed := false
+		for _, a := range b.Actions {
+			if a == "*" || strings.EqualFold(a, action) {
+				allowed = true
+				break
+			}
+		}
+		if !allowed {
+			return false
+		}
+	} else if !roleAllowsResourceAction(b.Role, resourceType, action) {
+		return false
+	}
+
+	// 3. Check resource pattern(s)
+	if target == "" || target == "*" || len(b.ResourcePatterns) == 0 {
+		return true
+	}
+	for _, pat := range b.ResourcePatterns {
+		if MatchesResourcePattern(pat, target) {
 			return true
 		}
 	}
 	return false
 }
 
-func roleAllows(role, permission string) bool {
+func roleAllowsResourceAction(role, resourceType, action string) bool {
 	switch role {
 	case models.RoleAdmin:
 		return true
 	case models.RoleSecretsEditor:
-		return true
+		return resourceType == "secret"
+	case models.RoleKMSOperator:
+		return resourceType == "kms" || resourceType == "transform"
+	case models.RolePKIOperator:
+		return resourceType == "pki"
 	case models.RoleAuditor:
-		return permission == AccessLevelList || permission == AccessLevelRead
-	case models.RoleKMSOperator, models.RolePKIOperator:
-		return permission == AccessLevelList || permission == AccessLevelRead
+		return action == AccessLevelList || action == AccessLevelRead
 	default:
 		return false
 	}
+}
+
+// MatchesResourcePattern supports exact match, "*" wildcard, path prefix "/projects/foo/*",
+// and glob patterns like "prod-pqc-*" or "/projects/*/secrets".
+func MatchesResourcePattern(pattern, target string) bool {
+	pattern = strings.TrimSpace(pattern)
+	target = strings.TrimSpace(target)
+	if pattern == "*" || pattern == "" {
+		return true
+	}
+	if pattern == target {
+		return true
+	}
+	// Handle prefix wildcard like "/projects/foo/*" matching both "/projects/foo" and "/projects/foo/bar/baz"
+	if strings.HasSuffix(pattern, "/*") {
+		prefix := strings.TrimSuffix(pattern, "/*")
+		if target == prefix || strings.HasPrefix(target, prefix+"/") {
+			return true
+		}
+	}
+	// Handle general prefix wildcard like "prod-pqc-*"
+	if strings.HasSuffix(pattern, "*") && !strings.Contains(pattern[:len(pattern)-1], "*") {
+		prefix := strings.TrimSuffix(pattern, "*")
+		if strings.HasPrefix(target, prefix) {
+			return true
+		}
+	}
+	if matched, err := path.Match(pattern, target); err == nil && matched {
+		return true
+	}
+	return false
 }

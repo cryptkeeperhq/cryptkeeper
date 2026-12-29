@@ -73,22 +73,26 @@ const GUIDES: Record<string, GuideContent> = {
     },
   },
   transform: {
-    title: 'Transform Engine (FPE, Masking, Tokenization)',
-    badge: 'Opt-In Data Protection',
+    title: 'Transform Engine (FF1, Blind Index, LLM Guard)',
+    badge: 'NIST SP 800-38G FF1',
     summary:
-      'Built on top of your CryptKeeper KMS keys. Applications can use KMS directly or opt into the Transform Engine to protect structured PII without changing database schemas.',
+      'Built on top of your CryptKeeper KMS keys. Protect structured PII, run exact-match queries on encrypted columns, or scrub prompts before sending them to external LLMs.',
     concepts: [
       {
-        heading: 'FPE (NIST FF3-1)',
-        body: 'Format-Preserving Encryption encrypts credit cards (4532-0151-1283-0366) or SSNs (123-45-6789) while preserving exact length, character set, and dashes — fully reversible via Decode.',
+        heading: 'NIST FF1 FPE & PCI-DSS BIN Preservation',
+        body: 'FF1 (10-round Feistel) is the NIST-recommended FPE standard (replacing deprecated FF3-1). Preserve the first 6 BIN digits and last 4 digits of credit cards while FF1-encrypting only the middle digits — with optional per-record tweaks.',
       },
       {
-        heading: 'Masking (One-Way)',
-        body: 'Redacts sensitive characters (e.g. ***-**-6789 or a****@company.com) for analytics, support UIs, and logs where original values are never needed back.',
+        heading: 'Blind Indexing (Exact-Match Search)',
+        body: 'Computes a keyed HMAC-SHA256 pseudonym (idx_...) so databases can run WHERE email_idx = ? and JOINs without ever storing plaintext.',
       },
       {
-        heading: 'Tokenization (Reversible)',
-        body: 'Replaces sensitive data with opaque tok_... tokens backed by KMS-encrypted storage, keeping raw PII out of downstream databases.',
+        heading: 'Convergent & Expiring Tokenization',
+        body: 'Replaces sensitive data with KMS-encrypted tok_... tokens. Enable Convergent mode for deterministic deduplication, and set a TTL for automatic GDPR/PCI expiration.',
+      },
+      {
+        heading: 'JSON / Batch & LLM PII Guard',
+        body: 'Transform nested JSON fields in one API call, or auto-redact SSNs, cards, emails, and phones from free-text LLM prompts and re-hydrate the response on the way back.',
       },
     ],
     nudge: {
@@ -194,22 +198,26 @@ const GUIDES: Record<string, GuideContent> = {
     },
   },
   access: {
-    title: 'Unified Tenant RBAC',
-    badge: 'Zero-HCL Access',
+    title: 'Granular Resource-Scoped RBAC',
+    badge: 'Zero-HCL Least Privilege',
     summary:
-      'Simple, consistent Role-Based Access Control across KMS, PKI, KMIP, Secrets, and WAL — no brittle path-scoped HCL boilerplate.',
+      'Scope Users, API Tokens, and mTLS Certs down to exact secret namespaces, KMS key prefixes, and allowed actions — without writing HCL files.',
     concepts: [
       {
-        heading: 'Built-in Least-Privilege Roles',
-        body: 'Assign Administrator, KMS & KMIP Operator, PKI Operator, Secrets Editor, or Security Auditor scoped to a specific Tenant.',
+        heading: 'Namespace & Key Glob Patterns',
+        body: 'Restrict a user or token to specific secret namespaces (e.g. /projects/foo/*, /projects/payments) or KMS key prefixes (e.g. billing-*, prod-pqc-kem). List APIs automatically filter out unauthorized resources.',
+      },
+      {
+        heading: 'Action-Level Least Privilege',
+        body: 'Optionally restrict a binding to specific actions like read/list only, or encrypt/decrypt without rotate/destroy.',
       },
       {
         heading: 'Machine API Tokens (ck_tok_...)',
-        body: 'Generate revocable bearer tokens for CI/CD pipelines, Cloud EKM, and microservices. Tokens are SHA-256 hashed at rest and shown only once.',
+        body: 'Generate revocable, resource-scoped bearer tokens for CI/CD pipelines, Cloud EKM, and microservices. Tokens are SHA-256 hashed at rest and shown only once.',
       },
       {
         heading: 'mTLS Certificate Principals',
-        body: 'Bind an issued certificate’s Common Name (CN) directly to a role so workloads authenticate with zero static passwords.',
+        body: 'Bind an issued certificate’s Common Name (CN) directly to a scoped role so workloads authenticate with zero static passwords.',
       },
     ],
     nudge: {
@@ -252,11 +260,11 @@ export const GuideSidebar: React.FC<Props> = ({ tab, open, onClose, onNavigate }
   const guide = GUIDES[tab] || GUIDES.overview;
 
   return (
-    <aside className="w-80 shrink-0 bg-slate-900/50 border-l border-slate-800/90 flex flex-col overflow-hidden">
-      <div className="px-4 py-4 border-b border-slate-800/90 flex items-center justify-between">
+    <aside className="w-[350px] shrink-0 bg-slate-900/50 border-l border-slate-800/90 flex flex-col overflow-hidden">
+      <div className="px-5 py-4 border-b border-slate-800/90 flex items-center justify-between">
         <div className="flex items-center gap-2">
           <BookOpen className="w-4 h-4 text-indigo-400" />
-          <span className="text-xs font-semibold uppercase tracking-wider text-slate-300">
+          <span className="text-[13px] font-semibold uppercase tracking-wider text-slate-300">
             Learn &amp; Guide
           </span>
         </div>
@@ -269,42 +277,42 @@ export const GuideSidebar: React.FC<Props> = ({ tab, open, onClose, onNavigate }
         </button>
       </div>
 
-      <div className="flex-1 overflow-y-auto p-4 space-y-4">
+      <div className="flex-1 overflow-y-auto p-5 space-y-5">
         <div>
-          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-purple-500/15 text-purple-300 border border-purple-500/30 text-[10px] font-semibold">
-            {tab === 'kms' ? <Cpu className="w-2.5 h-2.5" /> : <Sparkles className="w-2.5 h-2.5" />}
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-purple-500/15 text-purple-300 border border-purple-500/30 text-xs font-semibold">
+            {tab === 'kms' ? <Cpu className="w-3 h-3" /> : <Sparkles className="w-3 h-3" />}
             {guide.badge}
           </span>
-          <h3 className="text-base font-semibold text-white mt-2">{guide.title}</h3>
-          <p className="text-xs text-slate-400 leading-relaxed mt-1.5">{guide.summary}</p>
+          <h3 className="text-lg font-semibold text-white mt-2.5">{guide.title}</h3>
+          <p className="text-sm text-slate-400 leading-relaxed mt-2">{guide.summary}</p>
         </div>
 
-        <div className="space-y-3 pt-2 border-t border-slate-800/80">
+        <div className="space-y-3.5 pt-3 border-t border-slate-800/80">
           {guide.concepts.map((c, idx) => (
             <div
               key={idx}
-              className="p-3 rounded-xl bg-slate-950/70 border border-slate-800/80 space-y-1"
+              className="p-3.5 rounded-xl bg-slate-950/70 border border-slate-800/80 space-y-1.5"
             >
-              <div className="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
-                <Lightbulb className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+              <div className="text-sm font-semibold text-slate-200 flex items-center gap-2">
+                <Lightbulb className="w-4 h-4 text-amber-400 shrink-0" />
                 <span>{c.heading}</span>
               </div>
-              <p className="text-[11px] text-slate-400 leading-relaxed">{c.body}</p>
+              <p className="text-[13.5px] text-slate-400 leading-relaxed">{c.body}</p>
             </div>
           ))}
         </div>
 
         {guide.nudge && (
-          <div className="p-3.5 rounded-xl bg-indigo-500/10 border border-indigo-500/30 space-y-2">
-            <div className="text-[10px] font-semibold uppercase tracking-wider text-indigo-300 flex items-center gap-1">
-              <ShieldCheck className="w-3 h-3" /> {guide.nudge.hint}
+          <div className="p-4 rounded-xl bg-indigo-500/10 border border-indigo-500/30 space-y-2.5">
+            <div className="text-xs font-semibold uppercase tracking-wider text-indigo-300 flex items-center gap-1.5">
+              <ShieldCheck className="w-3.5 h-3.5" /> {guide.nudge.hint}
             </div>
             <button
               onClick={() => onNavigate(guide.nudge!.targetTab)}
-              className="w-full py-2 px-3 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-medium text-white flex items-center justify-between transition"
+              className="w-full py-2.5 px-3.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-sm font-medium text-white flex items-center justify-between transition"
             >
               <span>{guide.nudge.label}</span>
-              <ArrowRight className="w-3.5 h-3.5" />
+              <ArrowRight className="w-4 h-4" />
             </button>
           </div>
         )}
