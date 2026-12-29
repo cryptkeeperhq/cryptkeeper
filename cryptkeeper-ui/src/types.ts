@@ -21,6 +21,7 @@ export interface ManagedKey {
   current_version: number;
   usages: string[];
   origin: string;
+  tags?: Record<string, string>;
   created_by: string;
   created_at: string;
   updated_at: string;
@@ -223,6 +224,7 @@ export interface IssuedCertificate {
   revocation_reason?: string;
   not_before: string;
   not_after: string;
+  tags?: Record<string, string>;
   created_at: string;
 }
 

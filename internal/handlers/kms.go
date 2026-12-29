@@ -57,6 +57,11 @@ func (h *Handler) CreateKMSKey(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	if h.Webhooks != nil {
+		h.Webhooks.Dispatch("key.created", "kms/"+key.Name, req.CreatedBy, key.Tags, map[string]interface{}{
+			"key_id": key.ID, "algorithm": key.Algorithm, "is_pqc": key.IsPQC, "backend": key.BackendID,
+		})
+	}
 	w.WriteHeader(http.StatusCreated)
 	respondWithJSON(w, key)
 }
@@ -223,6 +228,11 @@ func (h *Handler) RotateKMSKey(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	if h.Webhooks != nil {
+		h.Webhooks.Dispatch("key.rotated", "kms/"+key.Name, actor, key.Tags, map[string]interface{}{
+			"key_id": key.ID, "version": key.CurrentVersion, "algorithm": key.Algorithm,
+		})
+	}
 	respondWithJSON(w, key)
 }
 
@@ -242,6 +252,15 @@ func (h *Handler) UpdateKMSKeyState(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
+	}
+	if h.Webhooks != nil {
+		ev := "key.state_changed"
+		if key.State == models.KeyStateDestroyed {
+			ev = "key.destroyed"
+		}
+		h.Webhooks.Dispatch(ev, "kms/"+key.Name, actor, key.Tags, map[string]interface{}{
+			"key_id": key.ID, "state": string(key.State),
+		})
 	}
 	respondWithJSON(w, key)
 }

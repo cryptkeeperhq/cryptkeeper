@@ -67,6 +67,29 @@ func (s *Service) SetRotationPolicy(idOrName string, intervalDays int, actor str
 	return key, nil
 }
 
+// UpdateKeyTags updates arbitrary enterprise metadata tags on a ManagedKey.
+func (s *Service) UpdateKeyTags(idOrName string, tags map[string]string, actor string) (*models.ManagedKey, error) {
+	key, err := s.GetKey(idOrName)
+	if err != nil {
+		return nil, err
+	}
+	key.Tags = tags
+	key.UpdatedAt = time.Now().UTC()
+	st := s.store
+	if key.BackendID == "memory" && s.memStore != nil {
+		st = s.memStore
+	}
+	if err := st.UpdateKey(key); err != nil {
+		return nil, err
+	}
+	if s.wal != nil {
+		_, _ = s.wal.Append("KEY_TAGS_UPDATE", "kms/"+key.Name, actor, map[string]interface{}{
+			"key_id": key.ID, "tags": tags,
+		})
+	}
+	return key, nil
+}
+
 // RotationAlertManager holds optional webhook configuration for rotation & expiry notifications.
 type RotationAlertManager struct {
 	mu         sync.RWMutex

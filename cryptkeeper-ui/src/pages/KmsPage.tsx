@@ -26,6 +26,7 @@ import { api } from '../api';
 import { AlgorithmInfo, BackendInfo, ManagedKey } from '../types';
 import { TablePagination } from '../components/TablePagination';
 import { SlideOverDrawer } from '../components/SlideOverDrawer';
+import { TagEditor } from '../components/TagEditor';
 
 interface KeyVersionItem {
   id: string;
@@ -671,6 +672,21 @@ export const KmsPage: React.FC = () => {
                 <div className="text-[11px] text-slate-400 mt-0.5">{selected.next_rotation_at ? `Next: ${fmtDate(selected.next_rotation_at)}` : `Created ${fmtDate(selected.created_at)}`}</div>
               </div>
             </div>
+
+            <TagEditor
+              tags={selected.tags || {}}
+              onSave={async (nextTags) => {
+                setError('');
+                try {
+                  const updated = await api.put<ManagedKey>(`/kms/keys/${selected.id}/tags`, { tags: nextTags });
+                  setSelected(updated);
+                  setNotice('Updated enterprise metadata tags');
+                  await load();
+                } catch (err) {
+                  setError(err instanceof Error ? err.message : 'Failed to update tags');
+                }
+              }}
+            />
 
             {/* Usages */}
             <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl bg-slate-950/60 border border-slate-800/80">

@@ -16,6 +16,7 @@ import {
   LogOut,
   Search,
   ChevronRight,
+  Webhook,
 } from 'lucide-react';
 import { api, clearAuthSession, getToken, getUsername } from './api';
 import { LoginPage } from './pages/LoginPage';
@@ -28,6 +29,7 @@ import { SecretsPage } from './pages/SecretsPage';
 import { TransformPage } from './pages/TransformPage';
 import { AccessPage } from './pages/AccessPage';
 import { WalAuditPage } from './pages/WalAuditPage';
+import { IntegrationsPage } from './pages/IntegrationsPage';
 import { GuideSidebar } from './components/GuideSidebar';
 import { CliDrawer } from './components/CliDrawer';
 import { CommandPalette } from './components/CommandPalette';
@@ -58,6 +60,7 @@ const NAV_GROUPS = [
     items: [
       { id: 'access', label: 'Access & RBAC', icon: Users },
       { id: 'wal', label: 'WAL & Audit', icon: HardDrive },
+      { id: 'integrations', label: 'Integrations', icon: Webhook },
     ],
   },
 ];
@@ -273,6 +276,7 @@ export default function App() {
             {tab === 'secrets' && <SecretsPage />}
             {tab === 'access' && <AccessPage />}
             {tab === 'wal' && <WalAuditPage />}
+            {tab === 'integrations' && <IntegrationsPage />}
           </div>
         </main>
 

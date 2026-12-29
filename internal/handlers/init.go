@@ -17,9 +17,11 @@ import (
 	"github.com/cryptkeeperhq/cryptkeeper/internal/kms/backends"
 	"github.com/cryptkeeperhq/cryptkeeper/internal/models"
 	"github.com/cryptkeeperhq/cryptkeeper/internal/pki"
+	"github.com/cryptkeeperhq/cryptkeeper/internal/siem"
 	"github.com/cryptkeeperhq/cryptkeeper/internal/sync"
 	"github.com/cryptkeeperhq/cryptkeeper/internal/transform"
 	"github.com/cryptkeeperhq/cryptkeeper/internal/wal"
+	"github.com/cryptkeeperhq/cryptkeeper/internal/webhooks"
 	"github.com/go-pg/pg/v10"
 	"github.com/gorilla/mux"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
@@ -46,6 +48,7 @@ type Handler struct {
 	SyncManager *sync.Manager
 	Cluster     cluster.Coordinator
 	KMIP        *kmip.Server
+	Webhooks    *webhooks.Dispatcher
 	JWTKey      []byte
 }
 
@@ -160,7 +163,12 @@ func Init(config *config.Config) *Handler {
 		}, kmsSvc, walLog, config.Logger)
 	}
 
-	h := &Handler{DB: db, Config: *config, CryptoOps: cryptOps, WAL: walLog, KMS: kmsSvc, PKI: pkiSvc, ACME: acmeEngine, Transform: transformSvc, SyncManager: syncMgr, Cluster: coord, KMIP: kmipServer, JWTKey: []byte(config.Server.JWTKey)}
+	webhookDisp := webhooks.NewDispatcher(db)
+	if walLog != nil {
+		walLog.SetOnAppend(siem.GlobalStreamer.ForwardAsync)
+	}
+
+	h := &Handler{DB: db, Config: *config, CryptoOps: cryptOps, WAL: walLog, KMS: kmsSvc, PKI: pkiSvc, ACME: acmeEngine, Transform: transformSvc, SyncManager: syncMgr, Cluster: coord, KMIP: kmipServer, Webhooks: webhookDisp, JWTKey: []byte(config.Server.JWTKey)}
 
 	// Leader-Only Automated Key Rotation Scheduler (checks every 60s)
 	go func() {
@@ -301,6 +309,22 @@ func (h *Handler) NewHandler() *mux.Router {
 	walRouter := authRouter.PathPrefix("/wal").Subrouter()
 	walRouter.Handle("/status", http.HandlerFunc(h.GetWALStatus)).Methods("GET")
 	walRouter.Handle("/verify", http.HandlerFunc(h.VerifyWAL)).Methods("POST")
+	walRouter.Handle("/export", http.HandlerFunc(h.ExportWALSIEM)).Methods("GET")
+	authRouter.Handle("/siem/config", http.HandlerFunc(h.GetSIEMConfig)).Methods("GET")
+	authRouter.Handle("/siem/config", h.RequirePermission("system", "admin", http.HandlerFunc(h.SetSIEMConfig))).Methods("PUT")
+
+	// CMDB Asset Inventory & CycloneDX 1.6 CBOM Export APIs
+	invRouter := authRouter.PathPrefix("/inventory/v1").Subrouter()
+	invRouter.Handle("/assets", http.HandlerFunc(h.GetCMDBInventory)).Methods("GET")
+	invRouter.Handle("/cbom", http.HandlerFunc(h.GetCycloneDXCBOM)).Methods("GET")
+
+	// Signed Event Webhooks
+	whRouter := authRouter.PathPrefix("/webhooks").Subrouter()
+	whRouter.Handle("", http.HandlerFunc(h.ListWebhooks)).Methods("GET")
+	whRouter.Handle("", h.RequirePermission("system", "admin", http.HandlerFunc(h.CreateWebhook))).Methods("POST")
+	whRouter.Handle("/deliveries", http.HandlerFunc(h.ListWebhookDeliveries)).Methods("GET")
+	whRouter.Handle("/{id}", h.RequirePermission("system", "admin", http.HandlerFunc(h.DeleteWebhook))).Methods("DELETE")
+	whRouter.Handle("/{id}/test", h.RequirePermission("system", "admin", http.HandlerFunc(h.TestWebhook))).Methods("POST")
 	authRouter.Handle("/kmip/status", http.HandlerFunc(h.GetKMIPStatus)).Methods("GET")
 	authRouter.Handle("/cluster/status", http.HandlerFunc(h.GetClusterStatus)).Methods("GET")
 
@@ -319,6 +343,7 @@ func (h *Handler) NewHandler() *mux.Router {
 	kmsRouter.Handle("/keys/{id}/public", http.HandlerFunc(h.GetKMSPublicKey)).Methods("GET")
 	kmsRouter.Handle("/keys/{id}/rotate", http.HandlerFunc(h.RotateKMSKey)).Methods("POST")
 	kmsRouter.Handle("/keys/{id}/rotation-policy", http.HandlerFunc(h.SetKMSRotationPolicy)).Methods("PUT")
+	kmsRouter.Handle("/keys/{id}/tags", http.HandlerFunc(h.UpdateKMSKeyTags)).Methods("PATCH", "PUT")
 	kmsRouter.Handle("/keys/{id}/state", http.HandlerFunc(h.UpdateKMSKeyState)).Methods("PUT")
 	kmsRouter.Handle("/keys/{id}/encrypt", http.HandlerFunc(h.KMSEncrypt)).Methods("POST")
 	kmsRouter.Handle("/keys/{id}/decrypt", http.HandlerFunc(h.KMSDecrypt)).Methods("POST")
@@ -439,6 +464,7 @@ func (h *Handler) NewHandler() *mux.Router {
 	pkiV2Router.Handle("/intermediates/{id}/crl", http.HandlerFunc(h.DownloadIntermediateCRL)).Methods("GET")
 	pkiV2Router.Handle("/certificates", http.HandlerFunc(h.ListIssuedCertificates)).Methods("GET")
 	pkiV2Router.Handle("/certificates/issue", h.RequirePermission("pki", "issue", http.HandlerFunc(h.IssuePKICertificate))).Methods("POST")
+	pkiV2Router.Handle("/certificates/{id}/tags", h.RequirePermission("pki", "issue", http.HandlerFunc(h.UpdatePKICertificateTags))).Methods("PATCH", "PUT")
 	pkiV2Router.Handle("/certificates/{id}/revoke", h.RequirePermission("pki", "revoke", http.HandlerFunc(h.RevokePKICertificate))).Methods("POST")
 	pkiV2Router.Handle("/certificates/{id}/verify-pqc", http.HandlerFunc(h.VerifyPQCCertificate)).Methods("POST")
 	pkiV2Router.Handle("/acme/orders", http.HandlerFunc(h.ACMEListOrders)).Methods("GET")

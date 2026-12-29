@@ -109,6 +109,14 @@ type WAL struct {
 	closed          bool
 	db              *pg.DB
 	nodeID          string
+	onAppend        func(EntrySummary)
+}
+
+// SetOnAppend registers an optional callback invoked after every WAL append (e.g. SIEM streaming).
+func (w *WAL) SetOnAppend(fn func(EntrySummary)) {
+	w.mu.Lock()
+	w.onAppend = fn
+	w.mu.Unlock()
 }
 
 // DeriveKey derives a dedicated 32-byte AES-256-GCM key for the WAL from master key material.

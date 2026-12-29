@@ -39,8 +39,9 @@ type IssuedCertificate struct {
 	Revoked          bool       `pg:",use_zero" json:"revoked"`
 	RevokedAt        *time.Time `json:"revoked_at,omitempty"`
 	RevocationReason string     `json:"revocation_reason,omitempty"`
-	NotBefore        time.Time  `json:"not_before"`
-	NotAfter         time.Time  `json:"not_after"`
-	IssuedBy         string     `json:"issued_by"`
-	CreatedAt        time.Time  `json:"created_at"`
+	NotBefore        time.Time         `json:"not_before"`
+	NotAfter         time.Time         `json:"not_after"`
+	Tags             map[string]string `pg:",type:jsonb" json:"tags,omitempty"`
+	IssuedBy         string            `json:"issued_by"`
+	CreatedAt        time.Time         `json:"created_at"`
 }

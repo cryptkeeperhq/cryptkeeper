@@ -12,7 +12,7 @@ import {
   Lock,
   ChevronRight,
 } from 'lucide-react';
-import { api } from '../api';
+import { api, getToken } from '../api';
 import { AuditLogItem, WALStatus, WALVerifyResult } from '../types';
 import { TablePagination } from '../components/TablePagination';
 import { SlideOverDrawer } from '../components/SlideOverDrawer';
@@ -108,6 +108,24 @@ export const WalAuditPage: React.FC = () => {
     return { dot: 'bg-indigo-400', badge: 'bg-indigo-500/10 text-indigo-300 border-indigo-500/25' };
   };
 
+  const handleExportSIEM = async (format: 'ocsf' | 'cef') => {
+    try {
+      const resp = await fetch(`/api/wal/export?format=${format}`, {
+        headers: { Authorization: `Bearer ${getToken()}` },
+      });
+      if (!resp.ok) return;
+      const blob = await resp.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = format === 'cef' ? 'cryptkeeper-audit.cef.log' : 'cryptkeeper-audit.ocsf.ndjson';
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch {
+      // ignore
+    }
+  };
+
   const handleExportJson = () => {
     const blob = new Blob([JSON.stringify(filteredRecords, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -134,13 +152,27 @@ export const WalAuditPage: React.FC = () => {
             Tamper-evident audit log — every mutation is CRC32-checksummed, AES-256-GCM encrypted, and SHA-256 hash-chained on disk
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            onClick={() => handleExportSIEM('ocsf')}
+            disabled={filteredRecords.length === 0}
+            className="px-3 py-2 rounded-lg bg-slate-900 border border-slate-800 hover:border-slate-700 text-xs text-slate-300 flex items-center gap-1.5 disabled:opacity-40"
+          >
+            <Download className="w-3.5 h-3.5" /> OCSF
+          </button>
+          <button
+            onClick={() => handleExportSIEM('cef')}
+            disabled={filteredRecords.length === 0}
+            className="px-3 py-2 rounded-lg bg-slate-900 border border-slate-800 hover:border-slate-700 text-xs text-slate-300 flex items-center gap-1.5 disabled:opacity-40"
+          >
+            <Download className="w-3.5 h-3.5" /> CEF
+          </button>
           <button
             onClick={handleExportJson}
             disabled={filteredRecords.length === 0}
             className="px-3 py-2 rounded-lg bg-slate-900 border border-slate-800 hover:border-slate-700 text-xs text-slate-300 flex items-center gap-1.5 disabled:opacity-40"
           >
-            <Download className="w-3.5 h-3.5" /> Export JSON
+            <Download className="w-3.5 h-3.5" /> JSON
           </button>
           <button
             onClick={load}

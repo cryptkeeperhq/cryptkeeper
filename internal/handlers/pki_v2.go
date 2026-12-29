@@ -134,6 +134,11 @@ func (h *Handler) IssuePKICertificate(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	if h.Webhooks != nil && bundle != nil && bundle.Certificate != nil {
+		h.Webhooks.Dispatch("cert.issued", "pki/cert/"+bundle.Certificate.CommonName, req.IssuedBy, bundle.Certificate.Tags, map[string]interface{}{
+			"cert_id": bundle.Certificate.ID, "profile": bundle.Certificate.Profile, "algorithm": bundle.Certificate.Algorithm, "not_after": bundle.Certificate.NotAfter,
+		})
+	}
 	w.WriteHeader(http.StatusCreated)
 	respondWithJSON(w, bundle)
 }
@@ -148,6 +153,11 @@ func (h *Handler) RevokePKICertificate(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
+	}
+	if h.Webhooks != nil && cert != nil {
+		h.Webhooks.Dispatch("cert.revoked", "pki/cert/"+cert.CommonName, actorFromRequest(r), cert.Tags, map[string]interface{}{
+			"cert_id": cert.ID, "serial": cert.SerialNumber, "reason": body.Reason,
+		})
 	}
 	respondWithJSON(w, cert)
 }

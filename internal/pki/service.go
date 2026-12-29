@@ -648,8 +648,9 @@ type IssueCertificateRequest struct {
 	IPAddresses    []string `json:"ip_addresses,omitempty"`
 	TTLDays        int      `json:"ttl_days,omitempty"`
 	Algorithm      string   `json:"algorithm,omitempty"` // ECDSA-P256, ECDSA-P384, RSA-2048, Ed25519
-	CSRPEM         string   `json:"csr_pem,omitempty"`   // Optional external CSR
-	IssuedBy       string   `json:"issued_by,omitempty"`
+	CSRPEM         string            `json:"csr_pem,omitempty"`   // Optional external CSR
+	Tags           map[string]string `json:"tags,omitempty"`      // Arbitrary enterprise metadata (app, owner, env, cost_center, asset_id...)
+	IssuedBy       string            `json:"issued_by,omitempty"`
 }
 
 // IssuedBundle returns the issued certificate, optional private key (when server-generated), and full CA chain.
@@ -803,6 +804,7 @@ func (s *Service) IssueCertificate(req IssueCertificateRequest) (*IssuedBundle, 
 		CertificatePEM:   leafPEM,
 		Algorithm:        req.Algorithm,
 		Revoked:          false,
+		Tags:             req.Tags,
 		NotBefore:        tmpl.NotBefore,
 		NotAfter:         notAfter,
 		IssuedBy:         req.IssuedBy,
@@ -914,6 +916,24 @@ func (s *Service) GetIntermediate(idOrName string) (*models.IntermediateCA, erro
 
 func (s *Service) ListCertificates(intermediateID string) ([]models.IssuedCertificate, error) {
 	return s.store.ListCertificates(intermediateID)
+}
+
+// UpdateCertificateTags updates arbitrary enterprise metadata tags on an issued certificate.
+func (s *Service) UpdateCertificateTags(id string, tags map[string]string, actor string) (*models.IssuedCertificate, error) {
+	cert, err := s.store.GetCertificate(id)
+	if err != nil {
+		return nil, err
+	}
+	cert.Tags = tags
+	if err := s.store.UpdateCertificate(cert); err != nil {
+		return nil, err
+	}
+	if s.wal != nil {
+		_, _ = s.wal.Append("CERT_TAGS_UPDATE", "pki/cert/"+cert.CommonName, actor, map[string]interface{}{
+			"cert_id": cert.ID, "tags": tags,
+		})
+	}
+	return cert, nil
 }
 
 // VerifyClientCertChain dynamically validates an incoming mTLS client certificate against

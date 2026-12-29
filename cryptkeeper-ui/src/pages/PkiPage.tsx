@@ -16,6 +16,7 @@ import { api } from '../api';
 import { IntermediateCA, IssuedBundle, IssuedCertificate, PKIProfile } from '../types';
 import { TablePagination } from '../components/TablePagination';
 import { SlideOverDrawer } from '../components/SlideOverDrawer';
+import { TagEditor } from '../components/TagEditor';
 
 export const PkiPage: React.FC = () => {
   const [intermediates, setIntermediates] = useState<IntermediateCA[]>([]);
@@ -803,6 +804,21 @@ export const PkiPage: React.FC = () => {
                 {pqcVerifyMsg.replace(/^(VALID|INVALID):/, '')}
               </div>
             )}
+
+            <TagEditor
+              tags={selectedCert.tags || {}}
+              onSave={async (nextTags) => {
+                setError('');
+                try {
+                  const updated = await api.put<IssuedCertificate>(`/pki/v2/certificates/${selectedCert.id}/tags`, { tags: nextTags });
+                  setSelectedCert(updated);
+                  setNotice('Updated certificate metadata tags');
+                  await load();
+                } catch (err) {
+                  setError(err instanceof Error ? err.message : 'Failed to update certificate tags');
+                }
+              }}
+            />
 
             <div className="space-y-1.5">
               <div className="text-xs font-semibold text-slate-400">X.509 Certificate PEM</div>
