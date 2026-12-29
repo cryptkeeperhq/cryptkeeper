@@ -247,9 +247,7 @@ export const OverviewPage: React.FC<Props> = ({ onNavigate }) => {
             </span>
           </div>
           <div className="mt-2 pt-2 border-t border-slate-800/70 flex items-center justify-between text-xs text-slate-400">
-            <span className="truncate">
-              {cluster?.node_id ? `Node-local (${cluster.node_id.slice(-12)})` : 'AES-256-GCM · SHA-256'}
-            </span>
+            <span>Cluster-wide · AES-256-GCM + SHA-256</span>
             <ChevronRight className="w-3.5 h-3.5 text-slate-500 group-hover:text-indigo-400 transition shrink-0" />
           </div>
         </button>

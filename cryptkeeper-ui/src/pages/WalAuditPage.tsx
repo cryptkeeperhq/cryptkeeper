@@ -190,7 +190,7 @@ export const WalAuditPage: React.FC = () => {
             {((wal?.total_bytes ?? 0) / 1024).toFixed(1)} KB
           </div>
           <div className="text-xs text-slate-500 mt-0.5">
-            {wal?.segment_count ?? 0} fsynced segment(s)
+            Cluster-wide · {wal?.segment_count ?? 0} ledger(s)
           </div>
         </div>
         <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-4">

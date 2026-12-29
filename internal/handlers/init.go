@@ -115,6 +115,13 @@ func Init(config *config.Config) *Handler {
 	if err := coord.Start(); err != nil {
 		config.Logger.Warn("Cluster coordinator start failed (continuing standalone)", "error", err)
 	}
+	if walLog != nil {
+		if err := walLog.AttachDB(db, coord.NodeID()); err != nil {
+			config.Logger.Warn("Failed to attach cluster-wide PostgreSQL WAL; continuing with node-local disk WAL", "error", err)
+		} else {
+			config.Logger.Info("Cluster-wide PostgreSQL Encrypted WAL active", "node_id", coord.NodeID(), "lsn", walLog.Status().CurrentLSN)
+		}
+	}
 	// Reload custom KMS backends automatically when another node broadcasts a change
 	coord.Subscribe(func(ev cluster.Event) {
 		if ev.Type == "backend_reload" {

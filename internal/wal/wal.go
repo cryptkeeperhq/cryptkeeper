@@ -18,6 +18,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/go-pg/pg/v10"
 )
 
 var (
@@ -63,12 +65,14 @@ type EntrySummary struct {
 	Op        string    `json:"op"`
 	Resource  string    `json:"resource"`
 	Actor     string    `json:"actor"`
+	NodeID    string    `json:"node_id,omitempty"`
 	Hash      string    `json:"hash"`
 }
 
 // Status reports current WAL health and metrics.
 type Status struct {
 	Enabled      bool           `json:"enabled"`
+	Mode         string         `json:"mode,omitempty"`
 	Dir          string         `json:"dir"`
 	CurrentLSN   uint64         `json:"current_lsn"`
 	SegmentCount int            `json:"segment_count"`
@@ -103,6 +107,8 @@ type WAL struct {
 	lastEntryAt     *time.Time
 	recent          []EntrySummary
 	closed          bool
+	db              *pg.DB
+	nodeID          string
 }
 
 // DeriveKey derives a dedicated 32-byte AES-256-GCM key for the WAL from master key material.
@@ -240,8 +246,21 @@ func (w *WAL) pushRecentLocked(s EntrySummary) {
 	}
 }
 
-// Append encrypts, hash-chains, checksums, writes, and fsyncs a mutation entry to disk.
+// Append encrypts, hash-chains, checksums, writes, and fsyncs a mutation entry.
+// When attached to PostgreSQL (HA mode), it appends atomically to the cluster-wide
+// hash-chained WAL table so every replica sees the same global LSN and audit chain.
 func (w *WAL) Append(op, resource, actor string, payload map[string]interface{}) (uint64, error) {
+	w.mu.Lock()
+	db := w.db
+	closed := w.closed
+	w.mu.Unlock()
+	if closed {
+		return 0, ErrClosed
+	}
+	if db != nil {
+		return w.appendDB(op, resource, actor, payload)
+	}
+
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
@@ -416,8 +435,15 @@ func (w *WAL) scanSegment(r io.Reader, expectedLSN *uint64, prevHash *[32]byte, 
 	}
 }
 
-// Verify audits every record across all WAL segments for CRC32, hash-chain, and AEAD integrity.
+// Verify audits every record across the WAL for CRC32, hash-chain, and AEAD integrity.
 func (w *WAL) Verify() VerifyResult {
+	w.mu.Lock()
+	db := w.db
+	w.mu.Unlock()
+	if db != nil {
+		return w.verifyDB()
+	}
+
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
@@ -496,6 +522,13 @@ func (w *WAL) Replay(fromLSN uint64, fn func(Entry) error) error {
 
 // Status returns current WAL health, LSN, size, and recent entries.
 func (w *WAL) Status() Status {
+	w.mu.Lock()
+	db := w.db
+	w.mu.Unlock()
+	if db != nil {
+		return w.statusDB()
+	}
+
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
