@@ -4,8 +4,8 @@ export default {
   theme: {
     extend: {
       fontFamily: {
-        sans: ['Murecho', 'system-ui', '-apple-system', 'sans-serif'],
-        mono: ['JetBrains Mono', 'ui-monospace', 'SFMono-Regular', 'monospace'],
+        sans: ['Murecho', 'Segoe UI', 'system-ui', '-apple-system', 'sans-serif'],
+        mono: ['SF Mono', 'Menlo', 'Monaco', 'Consolas', 'ui-monospace', 'monospace'],
       },
       colors: {
         // Microsoft Blue (Fluent UI) primary accent

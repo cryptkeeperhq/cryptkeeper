@@ -5,8 +5,6 @@ import '@fontsource/murecho/latin-400.css';
 import '@fontsource/murecho/latin-500.css';
 import '@fontsource/murecho/latin-600.css';
 import '@fontsource/murecho/latin-700.css';
-import '@fontsource/jetbrains-mono/400.css';
-import '@fontsource/jetbrains-mono/500.css';
 import App from './App';
 import './index.css';
 

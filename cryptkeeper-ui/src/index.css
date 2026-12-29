@@ -5,14 +5,14 @@
 @layer base {
   html,
   body {
-    font-family: 'Segoe UI', 'Murecho', system-ui, -apple-system, sans-serif;
+    font-family: 'Murecho', 'Segoe UI', system-ui, -apple-system, sans-serif;
     @apply bg-slate-950 text-slate-100 transition-colors duration-200;
   }
 
   code,
   pre,
   .font-mono {
-    font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+    font-family: 'SF Mono', 'Menlo', 'Monaco', 'Consolas', ui-monospace, monospace;
   }
 }
 
