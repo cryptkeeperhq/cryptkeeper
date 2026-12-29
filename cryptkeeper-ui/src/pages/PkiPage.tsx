@@ -538,6 +538,37 @@ export const PkiPage: React.FC = () => {
                   <div className="text-slate-500 font-mono mt-1">
                     Sub-CA: {c.intermediate_name} · Serial: {c.serial_number.slice(0, 16)}… · Expires {new Date(c.not_after).toLocaleDateString()}
                   </div>
+                  {/* Smallstep-style Expiry Progress Bar & Hybrid Dual-Signature Strip */}
+                  {(() => {
+                    const totalMs = Math.max(1, new Date(c.not_after).getTime() - new Date(c.not_before).getTime());
+                    const remainMs = Math.max(0, new Date(c.not_after).getTime() - Date.now());
+                    const pct = Math.min(100, Math.round((remainMs / totalMs) * 100));
+                    const daysLeft = Math.ceil(remainMs / (1000 * 60 * 60 * 24));
+                    const barColor = c.revoked || daysLeft <= 0 ? 'bg-red-500' : daysLeft <= 30 ? 'bg-amber-500' : 'bg-emerald-500';
+                    return (
+                      <div className="mt-2 space-y-1.5">
+                        <div className="flex items-center gap-2 max-w-xs">
+                          <div className="flex-1 h-1.5 rounded-full bg-slate-800 overflow-hidden">
+                            <div className={`h-full ${barColor}`} style={{ width: `${c.revoked ? 100 : pct}%` }} />
+                          </div>
+                          <span className="text-[10px] font-mono text-slate-400">
+                            {c.revoked ? 'revoked' : `${daysLeft}d left`}
+                          </span>
+                        </div>
+                        {c.algorithm?.includes('ML-DSA') && (
+                          <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono">
+                            <span className="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-800 text-slate-300">
+                              Classical: ECDSA-P256
+                            </span>
+                            <span className="text-slate-600">+</span>
+                            <span className="px-1.5 py-0.5 rounded bg-indigo-500/15 border border-indigo-500/30 text-indigo-300">
+                              PQC: NIST FIPS 204 ML-DSA-65 (OID 2.16.840.1.101.3.4.3.18)
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
                 </div>
                 <div className="flex items-center gap-2">
                   <button

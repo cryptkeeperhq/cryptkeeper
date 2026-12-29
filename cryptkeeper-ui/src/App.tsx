@@ -14,6 +14,7 @@ import {
   Sun,
   Moon,
   LogOut,
+  Search,
 } from 'lucide-react';
 import { clearAuthSession, getToken, getUsername } from './api';
 import { LoginPage } from './pages/LoginPage';
@@ -28,6 +29,7 @@ import { AccessPage } from './pages/AccessPage';
 import { WalAuditPage } from './pages/WalAuditPage';
 import { GuideSidebar } from './components/GuideSidebar';
 import { CliDrawer } from './components/CliDrawer';
+import { CommandPalette } from './components/CommandPalette';
 
 const NAV_GROUPS = [
   {
@@ -71,6 +73,7 @@ export default function App() {
   const [username, setUsername] = useState<string>(getUsername());
   const [tab, setTabState] = useState<string>(getTabFromHash);
   const [guideOpen, setGuideOpen] = useState<boolean>(true);
+  const [paletteOpen, setPaletteOpen] = useState<boolean>(false);
   const [theme, setTheme] = useState<'dark' | 'light'>(() => {
     const saved = localStorage.getItem('ck_theme');
     return saved === 'light' ? 'light' : 'dark';
@@ -107,8 +110,18 @@ export default function App() {
 
   useEffect(() => {
     const onUnauth = () => setAuthed(false);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setPaletteOpen((v) => !v);
+      }
+    };
     window.addEventListener('ck:unauthorized', onUnauth);
-    return () => window.removeEventListener('ck:unauthorized', onUnauth);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('ck:unauthorized', onUnauth);
+      window.removeEventListener('keydown', onKeyDown);
+    };
   }, []);
 
   if (!authed) {
@@ -126,14 +139,25 @@ export default function App() {
     <div className="h-screen bg-slate-950 text-slate-100 flex overflow-hidden">
       {/* Left Navigation Sidebar */}
       <aside className="w-60 shrink-0 bg-slate-900/60 border-r border-slate-800/90 flex flex-col">
-        <div className="px-5 py-5 border-b border-slate-800/90 flex items-center gap-3">
-          <div className="w-9 h-9 rounded-xl bg-indigo-500/15 border border-indigo-500/30 flex items-center justify-center">
-            <Shield className="w-5 h-5 text-indigo-400" />
+        <div className="px-5 py-5 border-b border-slate-800/90 space-y-3">
+          <div className="flex items-center gap-3">
+            <div className="w-9 h-9 rounded-xl bg-indigo-500/15 border border-indigo-500/30 flex items-center justify-center">
+              <Shield className="w-5 h-5 text-indigo-400" />
+            </div>
+            <div>
+              <div className="text-sm font-semibold text-white leading-tight">CryptKeeper</div>
+              <div className="text-[11px] text-slate-400">v2 · PQC KMaaS + KMIP</div>
+            </div>
           </div>
-          <div>
-            <div className="text-sm font-semibold text-white leading-tight">CryptKeeper</div>
-            <div className="text-[11px] text-slate-400">v2 · PQC KMaaS + KMIP</div>
-          </div>
+          <button
+            onClick={() => setPaletteOpen(true)}
+            className="w-full px-3 py-1.5 rounded-lg bg-slate-950/70 border border-slate-800 hover:border-indigo-500/40 text-xs text-slate-400 hover:text-white flex items-center justify-between transition"
+          >
+            <span className="flex items-center gap-1.5">
+              <Search className="w-3.5 h-3.5" /> Quick command...
+            </span>
+            <kbd className="px-1.5 py-0.5 rounded bg-slate-800 text-[10px] font-mono text-slate-300">⌘K</kbd>
+          </button>
         </div>
 
         <nav className="flex-1 p-3 space-y-5 overflow-y-auto">
@@ -223,6 +247,13 @@ export default function App() {
         tab={tab}
         open={guideOpen}
         onClose={() => setGuideOpen(false)}
+        onNavigate={setTab}
+      />
+
+      {/* Linear-style Cmd+K Command Palette */}
+      <CommandPalette
+        open={paletteOpen}
+        onClose={() => setPaletteOpen(false)}
         onNavigate={setTab}
       />
     </div>

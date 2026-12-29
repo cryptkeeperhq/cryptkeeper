@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { HardDrive, ShieldCheck, AlertTriangle, RefreshCw } from 'lucide-react';
+import { HardDrive, ShieldCheck, AlertTriangle, RefreshCw, ArrowRight, User, CheckCircle2 } from 'lucide-react';
 import { api } from '../api';
 import { AuditLogItem, WALStatus, WALVerifyResult } from '../types';
 
@@ -32,13 +32,21 @@ export const WalAuditPage: React.FC = () => {
     }
   };
 
+  const chainBlocks = [...(wal?.recent || [])].slice(0, 7).reverse();
+
+  const blockStyle = (op: string) => {
+    if (op.includes('DESTROY') || op.includes('REVOKE')) return 'border-red-500/40 bg-red-500/10 text-red-300';
+    if (op.includes('ROTATE') || op.includes('QUORUM')) return 'border-indigo-500/40 bg-indigo-500/10 text-indigo-300';
+    return 'border-slate-800 bg-slate-950 text-slate-200';
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h2 className="text-xl font-semibold text-white">Encrypted Write-Ahead Log &amp; Audit</h2>
+          <h2 className="text-xl font-semibold text-white">Encrypted WAL &amp; Immutable Audit Chain</h2>
           <p className="text-sm text-slate-400 mt-0.5">
-            CRC32-checksummed, AES-256-GCM encrypted, SHA-256 hash-chained durability log
+            Every mutation is CRC32-checksummed, AES-256-GCM encrypted, and SHA-256 hash-chained on disk
           </p>
         </div>
         <div className="flex gap-2">
@@ -87,58 +95,89 @@ export const WalAuditPage: React.FC = () => {
         </div>
       )}
 
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-        <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-5">
-          <div className="text-xs text-slate-400 flex items-center justify-between">
-            <span>CURRENT LSN</span>
+      {/* Signature Visual: Hash-Chained WAL Blocks */}
+      <div className="bg-slate-900/70 border border-slate-800 rounded-2xl p-5 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
             <HardDrive className="w-4 h-4 text-emerald-400" />
-          </div>
-          <div className="mt-2 text-2xl font-semibold text-white">{wal?.current_lsn ?? 0}</div>
-          <div className="text-xs text-slate-500 mt-1 font-mono">{wal?.dir || './data/wal'}</div>
-        </div>
-
-        <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-5">
-          <div className="text-xs text-slate-400">SEGMENTS / SIZE</div>
-          <div className="mt-2 text-2xl font-semibold text-white">
-            {wal?.segment_count ?? 0}{' '}
-            <span className="text-xs font-normal text-slate-400">
-              ({((wal?.total_bytes ?? 0) / 1024).toFixed(1)} KB)
+            <span className="text-xs font-semibold uppercase tracking-wider text-slate-300">
+              Live Hash-Chained Audit Blocks (LSN #{wal?.current_lsn ?? 0})
             </span>
           </div>
-          <div className="text-xs text-slate-500 mt-1">fsync on every commit</div>
+          <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 text-[11px] font-medium flex items-center gap-1">
+            <CheckCircle2 className="w-3 h-3" /> {verify ? (verify.valid ? 'Chain Verified' : 'Tamper Detected') : 'AES-256-GCM + SHA-256 Linked'}
+          </span>
         </div>
 
-        <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-5">
-          <div className="text-xs text-slate-400">SHA-256 HASH CHAIN TIP</div>
-          <div className="mt-2 font-mono text-xs text-emerald-300 break-all">
-            {wal?.last_hash || 'Empty log'}
+        {chainBlocks.length === 0 ? (
+          <p className="text-xs text-slate-500 py-4">No WAL blocks recorded on this node yet.</p>
+        ) : (
+          <div className="flex items-center gap-2 overflow-x-auto pb-2">
+            {chainBlocks.map((b, idx) => (
+              <React.Fragment key={b.lsn}>
+                <div className={`min-w-[155px] p-3 rounded-xl border ${blockStyle(b.op)}`}>
+                  <div className="flex items-center justify-between font-mono text-[11px]">
+                    <span className="font-semibold">#{b.lsn}</span>
+                    <span className="opacity-70">{b.actor || 'system'}</span>
+                  </div>
+                  <div className="font-mono text-xs font-semibold truncate mt-1">{b.op}</div>
+                  <div className="font-mono text-[10px] opacity-75 truncate mt-0.5">{b.resource}</div>
+                  <div className="font-mono text-[10px] opacity-55 truncate mt-1.5 pt-1 border-t border-slate-800/60">
+                    sha256:{b.hash.slice(0, 10)}…
+                  </div>
+                </div>
+                {idx < chainBlocks.length - 1 && (
+                  <ArrowRight className="w-4 h-4 text-indigo-400 shrink-0" />
+                )}
+              </React.Fragment>
+            ))}
           </div>
+        )}
+      </div>
+
+      {/* Unified Cryptographic Audit Trail Table */}
+      <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-5 space-y-3">
+        <div className="flex items-center justify-between">
+          <div>
+            <h3 className="text-sm font-semibold text-white">
+              Immutable Cryptographic Audit Trail ({wal?.recent?.length ?? 0} recent WAL records)
+            </h3>
+            <p className="text-xs text-slate-400 mt-0.5">
+              Node-local fsynced WAL ({wal?.segment_count ?? 0} segment(s) · {((wal?.total_bytes ?? 0) / 1024).toFixed(1)} KB)
+            </p>
+          </div>
+        </div>
+
+        <div className="space-y-2 max-h-[420px] overflow-y-auto pr-1">
+          {(wal?.recent || []).map((r) => (
+            <div
+              key={r.lsn}
+              className="p-3 rounded-xl bg-slate-950 border border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs"
+            >
+              <div className="flex flex-wrap items-center gap-2.5 min-w-0">
+                <span className="font-mono px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
+                  #{r.lsn}
+                </span>
+                <span className="font-mono font-semibold text-white">{r.op}</span>
+                <span className="font-mono text-slate-400 truncate max-w-[260px]">{r.resource}</span>
+                <span className="px-2 py-0.5 rounded bg-indigo-500/15 text-indigo-300 border border-indigo-500/30 font-mono text-[10px] flex items-center gap-1">
+                  <User className="w-2.5 h-2.5" /> {r.actor || 'system'}
+                </span>
+              </div>
+              <div className="flex items-center gap-3 font-mono text-[11px] text-slate-500 shrink-0">
+                <span>{r.timestamp ? new Date(r.timestamp).toLocaleTimeString() : ''}</span>
+                <span>{r.hash}</span>
+              </div>
+            </div>
+          ))}
         </div>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-5">
-          <h3 className="text-sm font-semibold text-white mb-3">Recent WAL Records</h3>
-          <div className="space-y-2 max-h-96 overflow-y-auto">
-            {(wal?.recent || []).map((r) => (
-              <div
-                key={r.lsn}
-                className="p-2.5 rounded-lg bg-slate-950 border border-slate-800 flex items-center justify-between text-xs"
-              >
-                <div className="flex items-center gap-2 min-w-0">
-                  <span className="font-mono text-emerald-400">#{r.lsn}</span>
-                  <span className="font-medium text-white">{r.op}</span>
-                  <span className="font-mono text-slate-400 truncate">{r.resource}</span>
-                </div>
-                <span className="font-mono text-slate-500 shrink-0 ml-2">{r.hash}</span>
-              </div>
-            ))}
-          </div>
-        </div>
-
-        <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-5">
-          <h3 className="text-sm font-semibold text-white mb-3">Audit Logs ({audits.length})</h3>
-          <div className="space-y-2 max-h-96 overflow-y-auto">
+      {/* Only render supplemental DB Audit Logs if present (prevents confusing empty "Audit Logs (0)") */}
+      {audits.length > 0 && (
+        <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-5 space-y-2">
+          <h3 className="text-sm font-semibold text-white">Cluster-Wide DB Audit Events ({audits.length})</h3>
+          <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
             {audits.slice(0, 30).map((a, idx) => (
               <div
                 key={a.id ?? idx}
@@ -155,7 +194,7 @@ export const WalAuditPage: React.FC = () => {
             ))}
           </div>
         </div>
-      </div>
+      )}
     </div>
   );
 };

@@ -698,23 +698,55 @@ export const KmsPage: React.FC = () => {
                       <PlayCircle className="w-3.5 h-3.5" /> Activate
                     </button>
                   )}
-                  {selected.state !== 'Destroyed' && (
+                  {selected.state === 'Active' && (
                     <button
                       onClick={() => handleRequestQuorumDestroy(selected)}
-                      title="Submit a Dual-Control Quorum approval request for a second admin to execute"
-                      className="px-3 py-1.5 rounded-lg bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 border border-amber-500/30 text-xs flex items-center gap-1.5"
-                    >
-                      <Shield className="w-3.5 h-3.5" /> Quorum Destroy
-                    </button>
-                  )}
-                  {selected.state !== 'Destroyed' && (
-                    <button
-                      onClick={() => handleState(selected, 'Destroyed')}
+                      title="Active keys require Dual-Control Quorum approval from a second admin to destroy"
                       className="px-3 py-1.5 rounded-lg bg-red-500/15 hover:bg-red-500/25 text-red-300 border border-red-500/30 text-xs flex items-center gap-1.5"
                     >
-                      <Trash2 className="w-3.5 h-3.5" /> Destroy
+                      <Shield className="w-3.5 h-3.5" /> Request Quorum Destroy
                     </button>
                   )}
+                  {selected.state === 'Deactivated' && (
+                    <button
+                      onClick={() => handleState(selected, 'Destroyed')}
+                      title="Permanently destroy this deactivated key"
+                      className="px-3 py-1.5 rounded-lg bg-red-500/15 hover:bg-red-500/25 text-red-300 border border-red-500/30 text-xs flex items-center gap-1.5"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" /> Destroy Deactivated Key
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Stripe-Style Visual NIST / KMIP Key Lifecycle Stepper */}
+              <div className="p-3 rounded-xl bg-slate-950/60 border border-slate-800/80">
+                <div className="flex items-center justify-between gap-2">
+                  {(['Pre-Active', 'Active', 'Deactivated', 'Destroyed'] as const).map((step, idx, arr) => {
+                    const isCurrent = selected.state === step;
+                    const activeColor =
+                      step === 'Active'
+                        ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/50'
+                        : step === 'Deactivated'
+                        ? 'bg-amber-500/20 text-amber-300 border-amber-500/50'
+                        : step === 'Destroyed'
+                        ? 'bg-red-500/20 text-red-300 border-red-500/50'
+                        : 'bg-indigo-500/20 text-indigo-300 border-indigo-500/50';
+                    return (
+                      <React.Fragment key={step}>
+                        <div
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-medium border transition ${
+                            isCurrent
+                              ? `${activeColor} font-semibold`
+                              : 'bg-slate-900/60 text-slate-500 border-slate-800'
+                          }`}
+                        >
+                          {step}
+                        </div>
+                        {idx < arr.length - 1 && <div className="flex-1 h-px bg-slate-800" />}
+                      </React.Fragment>
+                    );
+                  })}
                 </div>
               </div>
 

@@ -1,5 +1,7 @@
-import React from 'react';
-import { BookOpen, X, Lightbulb, ArrowRight, ShieldCheck, Cpu, Sparkles } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { BookOpen, X, Lightbulb, ArrowRight, ShieldCheck, Cpu, Sparkles, CheckCircle2 } from 'lucide-react';
+import { api } from '../api';
+import { BackendInfo, IntermediateCA, ManagedKey, WALStatus } from '../types';
 
 interface GuideContent {
   title: string;
@@ -256,8 +258,36 @@ interface Props {
 }
 
 export const GuideSidebar: React.FC<Props> = ({ tab, open, onClose, onNavigate }) => {
+  const [doneSteps, setDoneSteps] = useState<boolean[]>([false, false, false, false]);
+
+  useEffect(() => {
+    if (!open) return;
+    Promise.all([
+      api.get<ManagedKey[]>('/kms/keys').catch(() => []),
+      api.get<BackendInfo[]>('/kms/backends').catch(() => []),
+      api.get<IntermediateCA[]>('/pki/v2/intermediates').catch(() => []),
+      api.get<WALStatus>('/wal/status').catch(() => null),
+    ]).then(([keys, backends, cas, wal]) => {
+      const hasPqc = Array.isArray(keys) && keys.some((k) => k.is_pqc);
+      const hasBackend = Array.isArray(backends) && backends.length >= 2;
+      const hasCA = Array.isArray(cas) && cas.some((c) => c.status === 'active');
+      const hasWal = (wal?.current_lsn ?? 0) > 0;
+      setDoneSteps([hasPqc, hasBackend, hasCA, hasWal]);
+    });
+  }, [open, tab]);
+
   if (!open) return null;
   const guide = GUIDES[tab] || GUIDES.overview;
+  const completedCount = doneSteps.filter(Boolean).length;
+
+  // Dynamic state-aware CTA on Overview so it advances as the user completes steps
+  const dynamicNudge = (() => {
+    if (tab !== 'overview') return guide.nudge;
+    if (!doneSteps[0]) return guide.nudge;
+    if (!doneSteps[2]) return { label: 'Issue an Intermediate CA & KMIP cert', targetTab: 'pki', hint: 'Next milestone (Step 3)' };
+    if (!doneSteps[3]) return { label: 'Verify your Encrypted WAL chain', targetTab: 'wal', hint: 'Next milestone (Step 4)' };
+    return { label: 'Explore Transform Engine (FF1 & LLM Guard)', targetTab: 'transform', hint: 'All 4 core steps complete ✓' };
+  })();
 
   return (
     <aside className="w-[350px] shrink-0 bg-slate-900/50 border-l border-slate-800/90 flex flex-col overflow-hidden">
@@ -288,30 +318,47 @@ export const GuideSidebar: React.FC<Props> = ({ tab, open, onClose, onNavigate }
         </div>
 
         <div className="space-y-3.5 pt-3 border-t border-slate-800/80">
-          {guide.concepts.map((c, idx) => (
-            <div
-              key={idx}
-              className="p-3.5 rounded-xl bg-slate-950/70 border border-slate-800/80 space-y-1.5"
-            >
-              <div className="text-sm font-semibold text-slate-200 flex items-center gap-2">
-                <Lightbulb className="w-4 h-4 text-amber-400 shrink-0" />
-                <span>{c.heading}</span>
-              </div>
-              <p className="text-[13.5px] text-slate-400 leading-relaxed">{c.body}</p>
+          {tab === 'overview' && (
+            <div className="flex items-center justify-between text-xs text-slate-400">
+              <span className="font-semibold uppercase tracking-wider">Setup Progress</span>
+              <span className="font-mono text-emerald-400">{completedCount}/4 complete</span>
             </div>
-          ))}
+          )}
+          {guide.concepts.map((c, idx) => {
+            const isDone = tab === 'overview' && doneSteps[idx];
+            return (
+              <div
+                key={idx}
+                className={`p-3.5 rounded-xl border space-y-1.5 ${
+                  isDone
+                    ? 'bg-emerald-500/5 border-emerald-500/30'
+                    : 'bg-slate-950/70 border-slate-800/80'
+                }`}
+              >
+                <div className="text-sm font-semibold text-slate-200 flex items-center gap-2">
+                  {isDone ? (
+                    <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                  ) : (
+                    <Lightbulb className="w-4 h-4 text-amber-400 shrink-0" />
+                  )}
+                  <span className={isDone ? 'line-through opacity-75' : ''}>{c.heading}</span>
+                </div>
+                <p className="text-[13.5px] text-slate-400 leading-relaxed">{c.body}</p>
+              </div>
+            );
+          })}
         </div>
 
-        {guide.nudge && (
+        {dynamicNudge && (
           <div className="p-4 rounded-xl bg-indigo-500/10 border border-indigo-500/30 space-y-2.5">
             <div className="text-xs font-semibold uppercase tracking-wider text-indigo-300 flex items-center gap-1.5">
-              <ShieldCheck className="w-3.5 h-3.5" /> {guide.nudge.hint}
+              <ShieldCheck className="w-3.5 h-3.5" /> {dynamicNudge.hint}
             </div>
             <button
-              onClick={() => onNavigate(guide.nudge!.targetTab)}
+              onClick={() => onNavigate(dynamicNudge.targetTab)}
               className="w-full py-2.5 px-3.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-sm font-medium text-white flex items-center justify-between transition"
             >
-              <span>{guide.nudge.label}</span>
+              <span>{dynamicNudge.label}</span>
               <ArrowRight className="w-4 h-4" />
             </button>
           </div>

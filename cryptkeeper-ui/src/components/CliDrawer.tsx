@@ -1,6 +1,7 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Terminal, ChevronUp, ChevronDown, Play, Trash2, Copy, CheckCircle2 } from 'lucide-react';
 import { api } from '../api';
+import { ManagedKey, SecretPath } from '../types';
 
 interface HistoryItem {
   id: number;
@@ -74,9 +75,29 @@ export const CliDrawer: React.FC<Props> = ({ tab }) => {
   const [histIdx, setHistIdx] = useState(-1);
   const [running, setRunning] = useState(false);
   const [copiedCmd, setCopiedCmd] = useState('');
+  const [liveNs, setLiveNs] = useState('/projects/app');
+  const [liveKey, setLiveKey] = useState('');
   const endRef = useRef<HTMLDivElement>(null);
 
-  const suggestions = PAGE_SUGGESTIONS[tab] || PAGE_SUGGESTIONS.overview;
+  useEffect(() => {
+    Promise.all([
+      api.get<SecretPath[]>('/paths').catch(() => []),
+      api.get<ManagedKey[]>('/kms/keys').catch(() => []),
+    ]).then(([p, k]) => {
+      if (Array.isArray(p) && p.length > 0) setLiveNs(p[0].path);
+      if (Array.isArray(k) && k.length > 0) setLiveKey(k[0].name);
+    });
+  }, [tab]);
+
+  const suggestions = useMemo(() => {
+    const base = PAGE_SUGGESTIONS[tab] || PAGE_SUGGESTIONS.overview;
+    return base.map((s) => ({
+      ...s,
+      cmd: s.cmd.replace(/\/projects\/foo/g, liveNs),
+    })).concat(
+      tab === 'kms' && liveKey ? [{ label: `Rotate ${liveKey}`, cmd: `kms rotate ${liveKey}` }] : []
+    );
+  }, [tab, liveNs, liveKey]);
 
   const append = (command: string, output: string, isError: boolean) => {
     setHistory((prev) => [...prev, { id: Date.now() + Math.random(), command, output, isError }]);
