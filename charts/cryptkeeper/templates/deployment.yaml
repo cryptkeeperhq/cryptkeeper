@@ -1,12 +1,25 @@
+{{- $isProd := or (eq .Values.env "production") (eq .Values.env "prod") -}}
+{{- if $isProd }}
+  {{- if or (empty .Values.jwtKey) (eq .Values.jwtKey "cryptkeeper_jwt_key") (eq .Values.jwtKey "cryptkeeper-k8s-dev-jwt-secret-change-in-prod") (lt (len .Values.jwtKey) 32) }}
+    {{- fail "SECURITY ERROR: Refusing to render Helm chart in production mode with default or weak jwtKey. Pass --set jwtKey=<32+-char-random-secret> (or --set env=development for local dev)." }}
+  {{- end }}
+  {{- if or (empty .Values.postgres.password) (eq .Values.postgres.password "mysecretpassword") (eq .Values.postgres.password "postgres") (eq .Values.postgres.password "password") }}
+    {{- fail "SECURITY ERROR: Refusing to render Helm chart in production mode with default postgres.password. Pass --set postgres.password=<strong-password> (or --set env=development for local dev)." }}
+  {{- end }}
+{{- end }}
 apiVersion: v1
 kind: Secret
 metadata:
-  name: {{ include "cryptkeeper.fullname" . }}-master-key
+  name: {{ include "cryptkeeper.fullname" . }}-secrets
   labels:
     {{- include "cryptkeeper.labels" . | nindent 4 }}
 type: Opaque
 stringData:
+  JWT_KEY: {{ .Values.jwtKey | quote }}
+  DB_PASSWORD: {{ .Values.postgres.password | quote }}
+  {{- if .Values.masterKey }}
   master.key: {{ .Values.masterKey | quote }}
+  {{- end }}
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -15,11 +28,12 @@ metadata:
   labels:
     {{- include "cryptkeeper.labels" . | nindent 4 }}
 data:
+  # Non-sensitive configuration only; JWT_KEY and DB_PASSWORD are injected via Secret env vars.
   config.yaml: |
+    env: {{ .Values.env | quote }}
     server:
       host: "0.0.0.0"
       port: 8000
-      jwt_key: {{ .Values.jwtKey | quote }}
     tls:
       enabled: true
       cert_file: "./scripts/certs/server.crt"
@@ -40,9 +54,26 @@ data:
       host: {{ include "cryptkeeper.postgresHost" . | quote }}
       port: {{ .Values.postgres.port }}
       user: {{ .Values.postgres.user | quote }}
-      password: {{ .Values.postgres.password | quote }}
       name: {{ .Values.postgres.database | quote }}
       sslmode: "disable"
+{{- if and (eq .Values.wal.storage "pvc") (empty .Values.wal.existingClaim) }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "cryptkeeper.fullname" . }}-wal
+  labels:
+    {{- include "cryptkeeper.labels" . | nindent 4 }}
+spec:
+  accessModes:
+    - ReadWriteOnce
+  {{- if .Values.wal.storageClassName }}
+  storageClassName: {{ .Values.wal.storageClassName | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.wal.size }}
+{{- end }}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -74,6 +105,19 @@ spec:
               containerPort: 5696
             - name: grpc
               containerPort: 50051
+          env:
+            - name: CRYPTKEEPER_ENV
+              value: {{ .Values.env | quote }}
+            - name: JWT_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "cryptkeeper.fullname" . }}-secrets
+                  key: JWT_KEY
+            - name: DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "cryptkeeper.fullname" . }}-secrets
+                  key: DB_PASSWORD
           livenessProbe:
             httpGet:
               path: /healthz
@@ -94,18 +138,32 @@ spec:
             - name: config
               mountPath: /app/config.yaml
               subPath: config.yaml
+              readOnly: true
+            {{- if .Values.masterKey }}
             - name: master-key
               mountPath: /app/master.key
               subPath: master.key
               readOnly: true
+            {{- end }}
+            # Node-local AEAD WAL (in HA mode, PostgreSQL is the durable cluster source of truth)
             - name: wal-data
               mountPath: /app/data/wal
       volumes:
         - name: config
           configMap:
             name: {{ include "cryptkeeper.fullname" . }}-config
+        {{- if .Values.masterKey }}
         - name: master-key
           secret:
-            secretName: {{ include "cryptkeeper.fullname" . }}-master-key
+            secretName: {{ include "cryptkeeper.fullname" . }}-secrets
+            items:
+              - key: master.key
+                path: master.key
+        {{- end }}
         - name: wal-data
+          {{- if eq .Values.wal.storage "pvc" }}
+          persistentVolumeClaim:
+            claimName: {{ default (printf "%s-wal" (include "cryptkeeper.fullname" .)) .Values.wal.existingClaim }}
+          {{- else }}
           emptyDir: {}
+          {{- end }}
