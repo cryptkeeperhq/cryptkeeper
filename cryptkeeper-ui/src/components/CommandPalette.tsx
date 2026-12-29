@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Search,
   KeyRound,
@@ -144,10 +145,10 @@ export const CommandPalette: React.FC<Props> = ({ open, onClose, onNavigate }) =
     }
   };
 
-  return (
+  return createPortal(
     <div
       onClick={onClose}
-      className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-sm flex items-start justify-center pt-24 px-4"
+      className="fixed inset-0 z-50 ck-backdrop backdrop-blur-sm flex items-start justify-center pt-24 px-4"
     >
       <div
         onClick={(e) => e.stopPropagation()}
@@ -213,6 +214,7 @@ export const CommandPalette: React.FC<Props> = ({ open, onClose, onNavigate }) =
           <span className="font-mono">⌘K Command Palette</span>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 };

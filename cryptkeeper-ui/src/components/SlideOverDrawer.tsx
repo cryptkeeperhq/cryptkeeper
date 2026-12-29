@@ -1,4 +1,5 @@
 import React, { useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 
 interface Props {
@@ -29,10 +30,10 @@ export const SlideOverDrawer: React.FC<Props> = ({
 
   if (!open) return null;
 
-  return (
+  return createPortal(
     <div
       onClick={onClose}
-      className="fixed inset-0 z-40 bg-slate-950/60 backdrop-blur-[2px] flex justify-end"
+      className="fixed inset-0 z-50 ck-backdrop backdrop-blur-[2px] flex justify-end"
     >
       <div
         onClick={(e) => e.stopPropagation()}
@@ -57,6 +58,7 @@ export const SlideOverDrawer: React.FC<Props> = ({
 
         <div className="flex-1 overflow-y-auto p-6 space-y-5">{children}</div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 };

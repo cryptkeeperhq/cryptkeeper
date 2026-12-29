@@ -3,6 +3,10 @@
 @tailwind utilities;
 
 @layer base {
+  html {
+    font-size: 14.4px; /* Crisp 90% enterprise density natively at 100% browser zoom */
+  }
+
   html,
   body {
     font-family: 'Murecho', 'Segoe UI', system-ui, -apple-system, sans-serif;
@@ -26,6 +30,15 @@
   textarea.font-mono {
     font-family: 'SF Mono', 'Menlo', 'Monaco', 'Consolas', ui-monospace, monospace;
   }
+}
+
+/* Dedicated semi-transparent backdrop for modals & slide-over drawers (never opaque in Light Mode) */
+.ck-backdrop {
+  background-color: rgba(2, 6, 23, 0.58);
+}
+
+html.light .ck-backdrop {
+  background-color: rgba(15, 23, 42, 0.24) !important;
 }
 
 /* Crisp Light Mode Surface & Typography Palette */
@@ -55,21 +68,37 @@ html.light .bg-slate-900\/40 {
 }
 
 html.light .bg-slate-800,
-html.light .bg-slate-800\/60 {
-  background-color: #e2e8f0 !important;
+html.light .bg-slate-800\/80,
+html.light .bg-slate-800\/60,
+html.light .bg-slate-800\/50,
+html.light .bg-slate-800\/40 {
+  background-color: #f1f5f9 !important;
   color: #0f172a !important;
 }
 
 html.light .hover\:bg-slate-800:hover,
 html.light .hover\:bg-slate-800\/60:hover,
+html.light .hover\:bg-slate-800\/50:hover,
+html.light .hover\:bg-slate-800\/40:hover,
+html.light .hover\:bg-slate-800\/30:hover,
 html.light .hover\:bg-slate-700:hover {
-  background-color: #cbd5e1 !important;
+  background-color: #f1f5f9 !important;
 }
 
 html.light .border-slate-800,
 html.light .border-slate-800\/90,
 html.light .border-slate-800\/80,
+html.light .border-slate-800\/70,
+html.light .border-slate-800\/60,
+html.light .border-slate-800\/50,
 html.light .border-slate-700 {
+  border-color: #e2e8f0 !important;
+}
+
+html.light .divide-slate-800 > :not([hidden]) ~ :not([hidden]),
+html.light .divide-slate-800\/80 > :not([hidden]) ~ :not([hidden]),
+html.light .divide-slate-800\/70 > :not([hidden]) ~ :not([hidden]),
+html.light .divide-slate-800\/60 > :not([hidden]) ~ :not([hidden]) {
   border-color: #e2e8f0 !important;
 }
 
@@ -89,7 +118,8 @@ html.light .bg-red-600 {
 html.light .bg-indigo-600 *,
 html.light .bg-emerald-600 *,
 html.light .bg-purple-600 *,
-html.light .bg-cyan-600 * {
+html.light .bg-cyan-600 *,
+html.light .bg-red-600 * {
   color: #ffffff !important;
 }
 
