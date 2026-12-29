@@ -1,13 +1,38 @@
 apiVersion: v1
-kind: Secret
+kind: ConfigMap
 metadata:
-  name: {{ include "cryptkeeper.fullname" . }}-env
+  name: {{ include "cryptkeeper.fullname" . }}-config
   labels:
     {{- include "cryptkeeper.labels" . | nindent 4 }}
-type: Opaque
-stringData:
-  DATABASE_PASSWORD: {{ .Values.postgres.password | quote }}
-  JWT_KEY: {{ .Values.jwtKey | quote }}
+data:
+  config.yaml: |
+    server:
+      host: "0.0.0.0"
+      port: 8000
+      jwt_key: {{ .Values.jwtKey | quote }}
+    tls:
+      enabled: true
+      cert_file: "./scripts/certs/server.crt"
+      key_file: "./scripts/certs/server.key"
+      ca: "./scripts/certs/ca.pem"
+    kmip:
+      enabled: true
+      host: "0.0.0.0"
+      port: 5696
+      cert_file: "./scripts/certs/server.crt"
+      key_file: "./scripts/certs/server.key"
+      ca: "./scripts/certs/ca.pem"
+      require_client_cert: true
+    wal:
+      enabled: true
+      dir: "./data/wal"
+    database:
+      host: {{ include "cryptkeeper.postgresHost" . | quote }}
+      port: {{ .Values.postgres.port }}
+      user: {{ .Values.postgres.user | quote }}
+      password: {{ .Values.postgres.password | quote }}
+      name: {{ .Values.postgres.database | quote }}
+      sslmode: "disable"
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -39,29 +64,6 @@ spec:
               containerPort: 5696
             - name: grpc
               containerPort: 50051
-          env:
-            - name: SERVER_HOST
-              value: "0.0.0.0"
-            - name: SERVER_PORT
-              value: "8000"
-            - name: DATABASE_HOST
-              value: {{ include "cryptkeeper.postgresHost" . | quote }}
-            - name: DATABASE_PORT
-              value: {{ .Values.postgres.port | quote }}
-            - name: DATABASE_USER
-              value: {{ .Values.postgres.user | quote }}
-            - name: DATABASE_NAME
-              value: {{ .Values.postgres.database | quote }}
-            - name: DATABASE_PASSWORD
-              valueFrom:
-                secretKeyRef:
-                  name: {{ include "cryptkeeper.fullname" . }}-env
-                  key: DATABASE_PASSWORD
-            - name: JWT_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: {{ include "cryptkeeper.fullname" . }}-env
-                  key: JWT_KEY
           livenessProbe:
             httpGet:
               path: /healthz
@@ -79,8 +81,14 @@ spec:
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
           volumeMounts:
+            - name: config
+              mountPath: /app/config.yaml
+              subPath: config.yaml
             - name: wal-data
               mountPath: /app/data/wal
       volumes:
+        - name: config
+          configMap:
+            name: {{ include "cryptkeeper.fullname" . }}-config
         - name: wal-data
           emptyDir: {}

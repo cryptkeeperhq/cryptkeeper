@@ -170,12 +170,12 @@ export const LoginPage: React.FC<Props> = ({ onAuthenticated }) => {
             </button>
           </form>
 
-          {oidcProviders.length > 0 && (
-            <div className="mt-5 pt-5 border-t border-slate-800 space-y-2">
-              <div className="text-[11px] uppercase tracking-wider text-slate-500 text-center mb-2">
-                Single Sign-On (OIDC)
-              </div>
-              {oidcProviders.map((p) => (
+          <div className="mt-5 pt-5 border-t border-slate-800 space-y-2">
+            <div className="text-[11px] uppercase tracking-wider text-slate-500 text-center mb-2">
+              Single Sign-On (OIDC)
+            </div>
+            {oidcProviders.length > 0 ? (
+              oidcProviders.map((p) => (
                 <a
                   key={p.id}
                   href={`/api/auth/oidc/${p.id}/login?return_url=${encodeURIComponent(window.location.origin)}`}
@@ -184,9 +184,14 @@ export const LoginPage: React.FC<Props> = ({ onAuthenticated }) => {
                   <Globe className="w-4 h-4 text-indigo-400" />
                   <span>Continue with {p.name}</span>
                 </a>
-              ))}
-            </div>
-          )}
+              ))
+            ) : (
+              <div className="text-center text-xs text-slate-500 py-1.5 px-3 rounded-lg bg-slate-950/60 border border-slate-800/80">
+                Sign in with an admin account and configure Entra ID, Okta, or Google under{' '}
+                <span className="text-indigo-400 font-medium">Access &amp; RBAC → OIDC / SSO</span> to enable SSO buttons here.
+              </div>
+            )}
+          </div>
         </div>
 
         <p className="text-center text-xs text-slate-500 mt-6">
