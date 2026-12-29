@@ -1,4 +1,14 @@
 apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ include "cryptkeeper.fullname" . }}-master-key
+  labels:
+    {{- include "cryptkeeper.labels" . | nindent 4 }}
+type: Opaque
+stringData:
+  master.key: {{ .Values.masterKey | quote }}
+---
+apiVersion: v1
 kind: ConfigMap
 metadata:
   name: {{ include "cryptkeeper.fullname" . }}-config
@@ -84,11 +94,18 @@ spec:
             - name: config
               mountPath: /app/config.yaml
               subPath: config.yaml
+            - name: master-key
+              mountPath: /app/master.key
+              subPath: master.key
+              readOnly: true
             - name: wal-data
               mountPath: /app/data/wal
       volumes:
         - name: config
           configMap:
             name: {{ include "cryptkeeper.fullname" . }}-config
+        - name: master-key
+          secret:
+            secretName: {{ include "cryptkeeper.fullname" . }}-master-key
         - name: wal-data
           emptyDir: {}

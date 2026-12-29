@@ -32,6 +32,8 @@ postgres:
   database: cryptkeeper
 
 jwtKey: "cryptkeeper-k8s-dev-jwt-secret-change-in-prod"
+# Shared cluster barrier master key (all HA replicas MUST mount the same master.key!)
+masterKey: "cryptkeeper-ha-cluster-master-barrier-key-32bytes-change-in-prod"
 
 pdb:
   enabled: true
