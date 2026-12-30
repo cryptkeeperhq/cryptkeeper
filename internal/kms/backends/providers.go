@@ -212,6 +212,7 @@ func NewAWSKMSProvider(info Info, cfg map[string]string) (*AWSKMSProvider, error
 	info.PublicConfig = map[string]string{
 		"region":              region,
 		"aws_profile":         cfg["aws_profile"],
+		"access_key_id":       cfg["access_key_id"],
 		"key_id":              cfg["key_id"],
 		"endpoint":            endpoint,
 		"pending_window_days": fmt.Sprintf("%d", pendingDays),
