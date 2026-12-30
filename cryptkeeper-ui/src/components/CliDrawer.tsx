@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Terminal, ChevronUp, ChevronDown, Play, Trash2, Copy, CheckCircle2 } from 'lucide-react';
 import { api } from '../api';
+import { copyToClipboard } from '../utils/clipboard';
 import { ManagedKey, SecretPath } from '../types';
 
 interface HistoryItem {
@@ -223,7 +224,7 @@ export const CliDrawer: React.FC<Props> = ({ tab }) => {
   };
 
   const handleCopy = (cmd: string) => {
-    navigator.clipboard.writeText(`./cryptkeeper-cli ${cmd}`);
+    void copyToClipboard(`./cryptkeeper-cli ${cmd}`);
     setCopiedCmd(cmd);
     setTimeout(() => setCopiedCmd(''), 1500);
   };

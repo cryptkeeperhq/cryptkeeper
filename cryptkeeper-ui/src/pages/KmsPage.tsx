@@ -23,6 +23,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../api';
+import { copyToClipboard } from '../utils/clipboard';
 import { AlgorithmInfo, BackendInfo, ManagedKey } from '../types';
 import { TablePagination } from '../components/TablePagination';
 import { SlideOverDrawer } from '../components/SlideOverDrawer';
@@ -120,9 +121,13 @@ export const KmsPage: React.FC = () => {
     setError('');
   };
 
-  const copyText = (val: string, label: string) => {
-    navigator.clipboard.writeText(val);
-    setNotice(`Copied ${label} to clipboard`);
+  const copyText = async (val: string, label: string) => {
+    const ok = await copyToClipboard(val);
+    if (ok) {
+      setNotice(`Copied ${label} to clipboard`);
+    } else {
+      setError(`Could not copy ${label} — please copy manually`);
+    }
   };
 
   const selectedBackendObj = useMemo(

@@ -13,6 +13,7 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { api, getToken } from '../api';
+import { copyToClipboard } from '../utils/clipboard';
 import { SectionRail } from '../components/SectionRail';
 
 interface CMDBAsset {
@@ -350,9 +351,9 @@ export const IntegrationsPage: React.FC = () => {
               <div className="flex items-center gap-2">
                 <code className="px-2.5 py-1 rounded bg-slate-950 border border-slate-800 text-white">{createdSecret}</code>
                 <button
-                  onClick={() => {
-                    navigator.clipboard.writeText(createdSecret);
-                    setNotice('Copied webhook signing secret');
+                  onClick={async () => {
+                    const ok = await copyToClipboard(createdSecret);
+                    if (ok) setNotice('Copied webhook signing secret');
                   }}
                   className="px-2.5 py-1 rounded bg-slate-800 text-white flex items-center gap-1"
                 >

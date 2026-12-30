@@ -15,6 +15,7 @@ import {
   Globe,
 } from 'lucide-react';
 import { api } from '../api';
+import { copyToClipboard } from '../utils/clipboard';
 import { ManagedKey, RoleBinding, RoleSpec, SecretPath, ServiceToken, TenantItem, UserItem } from '../types';
 import { SectionRail } from '../components/SectionRail';
 
@@ -326,9 +327,9 @@ export const AccessPage: React.FC = () => {
               New Machine API Token (Save Now — Shown Once)
             </span>
             <button
-              onClick={() => {
-                navigator.clipboard.writeText(newTokenSecret);
-                setNotice('Copied API token to clipboard');
+              onClick={async () => {
+                const ok = await copyToClipboard(newTokenSecret);
+                if (ok) setNotice('Copied API token to clipboard');
               }}
               className="text-xs text-indigo-300 flex items-center gap-1"
             >

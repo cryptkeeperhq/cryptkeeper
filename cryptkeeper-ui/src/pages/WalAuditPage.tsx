@@ -13,6 +13,7 @@ import {
   ChevronRight,
 } from 'lucide-react';
 import { api, getToken } from '../api';
+import { copyToClipboard } from '../utils/clipboard';
 import { AuditLogItem, WALStatus, WALVerifyResult } from '../types';
 import { TablePagination } from '../components/TablePagination';
 import { SlideOverDrawer } from '../components/SlideOverDrawer';
@@ -137,7 +138,7 @@ export const WalAuditPage: React.FC = () => {
   };
 
   const copyHash = (h: string) => {
-    navigator.clipboard.writeText(h);
+    void copyToClipboard(h);
     setCopiedHash(true);
     setTimeout(() => setCopiedHash(false), 1500);
   };

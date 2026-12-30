@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { FolderKey, Plus, Eye, EyeOff, AlertCircle, CheckCircle2, RefreshCw, Trash2, Radio, Search, Copy, Tag, Pencil } from 'lucide-react';
 import { api } from '../api';
+import { copyToClipboard } from '../utils/clipboard';
 import { SecretItem, SecretPath } from '../types';
 import { TablePagination } from '../components/TablePagination';
 import { TagEditor } from '../components/TagEditor';
@@ -59,7 +60,8 @@ export const SecretsPage: React.FC = () => {
     setError('');
     try {
       const val = await fetchDecryptedValue(s);
-      await navigator.clipboard.writeText(val);
+      const ok = await copyToClipboard(val);
+      if (!ok) throw new Error(`Could not copy "${s.key}"`);
       setNotice(`Copied decrypted "${s.key}" value`);
     } catch (err) {
       setError(err instanceof Error ? err.message : `Failed to copy "${s.key}"`);

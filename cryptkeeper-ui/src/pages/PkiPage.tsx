@@ -20,6 +20,7 @@ import {
   Layers,
 } from 'lucide-react';
 import { api } from '../api';
+import { copyToClipboard } from '../utils/clipboard';
 import { IntermediateCA, IssuedBundle, IssuedCertificate, PKIProfile } from '../types';
 import { TablePagination } from '../components/TablePagination';
 import { SlideOverDrawer } from '../components/SlideOverDrawer';
@@ -120,9 +121,13 @@ export const PkiPage: React.FC = () => {
     load();
   }, []);
 
-  const copyText = (text: string, label: string) => {
-    navigator.clipboard.writeText(text);
-    setNotice(`Copied ${label} to clipboard`);
+  const copyText = async (text: string, label: string) => {
+    const ok = await copyToClipboard(text);
+    if (ok) {
+      setNotice(`Copied ${label} to clipboard`);
+    } else {
+      setError(`Could not copy ${label} — please copy manually`);
+    }
   };
 
   const handleGenerateCSR = async (e: React.FormEvent) => {

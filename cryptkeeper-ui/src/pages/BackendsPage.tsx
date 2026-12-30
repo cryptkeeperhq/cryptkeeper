@@ -27,6 +27,7 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { api } from '../api';
+import { copyToClipboard } from '../utils/clipboard';
 import { BackendConfigField, BackendInfo, BackendTypeSpec, TenantItem } from '../types';
 import { SectionRail } from '../components/SectionRail';
 import { SlideOverDrawer } from '../components/SlideOverDrawer';
@@ -359,9 +360,13 @@ export const BackendsPage: React.FC = () => {
     }
   };
 
-  const copyText = (text: string, label: string) => {
-    navigator.clipboard.writeText(text);
-    setNotice(`Copied ${label} to clipboard`);
+  const copyText = async (text: string, label: string) => {
+    const ok = await copyToClipboard(text);
+    if (ok) {
+      setNotice(`Copied ${label} to clipboard`);
+    } else {
+      setError(`Could not copy ${label} — please copy manually`);
+    }
   };
 
   const renderFieldInput = (f: BackendConfigField, opts?: { multiline?: boolean; datalistId?: string; help?: string }) => {
