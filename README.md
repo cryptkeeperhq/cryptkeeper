@@ -59,6 +59,7 @@ Provision and govern Customer-Managed Keys (CMKs) across clouds and HSMs from on
 | [`cryptkeeperhq/pkcs11-cryptkeeper`](https://github.com/cryptkeeperhq/pkcs11-cryptkeeper) | Pure-Rust PKCS#11 v2.40 shared library (`libckpkcs11`) translating Cryptoki calls to CryptKeeper KMIP over mTLS (zero OpenSSL linkage) for NGINX, OpenSSL, Java `keytool`, and `pkcs11-tool`. |
 | [`cryptkeeperhq/kmip-examples`](https://github.com/cryptkeeperhq/kmip-examples) | Go & Python KMIP client examples plus the 12-test independent **PyKMIP OASIS Conformance Suite**. |
 | [`cryptkeeperhq/go-pkcs11-sample`](https://github.com/cryptkeeperhq/go-pkcs11-sample) | Go `miekg/pkcs11` sample application exercising `libckpkcs11` against CryptKeeper. |
+| [`cryptkeeperhq/terraform-provider-cryptkeeper`](https://github.com/cryptkeeperhq/terraform-provider-cryptkeeper) | Terraform Provider for provisioning PQC/Classical keys, AWS/Azure Cloud CMKs (exposing ARNs/URLs), Secret Namespaces, and RBAC bindings as code. |
 
 ---
 

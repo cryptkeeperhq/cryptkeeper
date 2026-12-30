@@ -13,11 +13,11 @@ This roadmap tracks the remaining enterprise-hardening, governance, IaC, and dis
 - [x] **Crypto Policy Engine (Admin Settings):** Enforces allowed key algorithm lists, PQC-only mode, maximum certificate TTLs, and mandatory enterprise metadata tags (`owner`, `app`, `env`) across KMS, PKI, and Secrets Vault.
 - [x] **Audit & Compliance Controls:** Configurable JWT session TTL (`1–720h`) persisted cluster-wide and WAL-audited.
 
-## Phase 3 — GitOps / IaC & Kubernetes Workload Integration *(Next)*
-- [ ] **External Secrets Operator (ESO) Integration:** Ready-to-use ESO `Webhook` provider manifests & documentation so Kubernetes pods consume CryptKeeper secrets natively as K8s Secrets.
-- [ ] **Terraform Provider (`cryptkeeperhq/terraform-provider-cryptkeeper`):** Provision AWS/Azure Cloud CMKs, PKI Sub-CAs, RBAC bindings, and secret namespaces declaratively.
+## Phase 3 — GitOps / IaC & Kubernetes Workload Integration *(Completed)*
+- [x] **External Secrets Operator (ESO) Integration:** Added ready-to-apply ESO `SecretStore` + `ExternalSecret` webhook manifests in `charts/cryptkeeper/examples/external-secrets-operator/`.
+- [x] **Terraform Provider (`cryptkeeperhq/terraform-provider-cryptkeeper`):** Published official Terraform Plugin Framework provider (`cryptkeeper_kms_key` with Cloud CMK ARN/URL output, `cryptkeeper_secret_namespace`, `cryptkeeper_role_binding`, `data.cryptkeeper_secret`).
 
-## Phase 4 — Security Architecture & Enterprise Day-1 Runbook
+## Phase 4 — Security Architecture & Enterprise Day-1 Runbook *(Next)*
 - [ ] **`SECURITY.md` & Threat Model:** Document trust boundaries, cryptographic primitives, barrier architecture, KMIP/PKCS#11 mTLS posture, and vulnerability disclosure policy.
 - [ ] **Enterprise Day-1 Runbook:** Step-by-step guide from Offline Root CA → Corporate Sub-CA → KMIP mTLS RBAC → AWS/Azure CMK → External WAL Head Anchoring.
 
