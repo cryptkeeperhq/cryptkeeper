@@ -1,0 +1,29 @@
+# CryptKeeper Roadmap
+
+This roadmap tracks the remaining enterprise-hardening, governance, IaC, and distribution milestones for **CryptKeeper**.
+
+---
+
+## Phase 1 — Core Security Last Mile *(Completed)*
+- [x] **Zero-Disk-Key Boot (`CRYPTKEEPER_ZERO_DISK_KEY=true`):** Boot from Shamir-wrapped or Cloud KMS / HSM auto-unsealed barrier stored in PostgreSQL without requiring a cleartext `master.key` file on disk.
+- [x] **Fail-Closed WAL Mode (`WAL_FAIL_CLOSED=true`):** Abort mutations when the encrypted WAL cannot persist the audit record, eliminating fail-open auditing.
+- [x] **Clear Dependabot Alert #50:** Upgraded `github.com/go-pg/pg/v10` from `v10.13.0` to `v10.15.0`.
+
+## Phase 2 — Enterprise Governance & Crypto Policy Guardrails *(Next)*
+- [ ] **Crypto Policy Engine (Admin Settings):** Enforce allowed algorithm lists (e.g. *PQC + FIPS-approved only*), maximum certificate TTLs, and mandatory enterprise metadata tags (`owner`, `app`, `env`) across KMS, PKI, and Secrets Vault.
+- [ ] **Audit & Compliance Controls:** Configurable JWT session TTL and stricter RBAC policy validation.
+
+## Phase 3 — GitOps / IaC & Kubernetes Workload Integration
+- [ ] **External Secrets Operator (ESO) Integration:** Ready-to-use ESO `Webhook` provider manifests & documentation so Kubernetes pods consume CryptKeeper secrets natively as K8s Secrets.
+- [ ] **Terraform Provider (`cryptkeeperhq/terraform-provider-cryptkeeper`):** Provision AWS/Azure Cloud CMKs, PKI Sub-CAs, RBAC bindings, and secret namespaces declaratively.
+
+## Phase 4 — Security Architecture & Enterprise Day-1 Runbook
+- [ ] **`SECURITY.md` & Threat Model:** Document trust boundaries, cryptographic primitives, barrier architecture, KMIP/PKCS#11 mTLS posture, and vulnerability disclosure policy.
+- [ ] **Enterprise Day-1 Runbook:** Step-by-step guide from Offline Root CA → Corporate Sub-CA → KMIP mTLS RBAC → AWS/Azure CMK → External WAL Head Anchoring.
+
+## Phase 5 — White-Labeling & Branding
+- [ ] **Admin Settings → Branding:** Custom organization name, logo URL, login classification banner, and compliance footer persisted cluster-wide.
+
+## Phase 6 — Release Distribution & Supply Chain
+- [ ] **Automated GitHub Releases:** Cross-compiled binaries (`cryptkeeper`, `cryptkeeper-cli`, `cryptkeeper-agent`, `libckpkcs11`) with SHA-256 checksums, CycloneDX SBOMs, and `cosign` signatures.
+- [ ] **GHCR Images, OCI Helm Chart & Homebrew Formula:** One-command installation (`brew install cryptkeeperhq/tap/cryptkeeper-cli` and `helm install oci://ghcr.io/cryptkeeperhq/charts/cryptkeeper`).

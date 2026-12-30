@@ -1,13 +1,16 @@
 package handlers
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/cryptkeeperhq/cryptkeeper/internal/crypt"
 	"github.com/cryptkeeperhq/cryptkeeper/internal/kms"
 	"github.com/cryptkeeperhq/cryptkeeper/internal/models"
+	"github.com/cryptkeeperhq/cryptkeeper/internal/wal"
 	"github.com/gorilla/mux"
 )
 
@@ -202,5 +205,63 @@ func TestAdminFeatureFlagsBlockDisabledModules(t *testing.T) {
 	h.RequireFeature("pki", okHandler).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200 for enabled module pki, got %d", rec.Code)
+	}
+}
+
+func TestZeroDiskKeyBootAndTinkBarrierSealUnseal(t *testing.T) {
+	tinkOps := crypt.NewSealedTinkOps()
+	pathKey, err := tinkOps.GeneratePathKey()
+	if err != nil {
+		t.Fatalf("GeneratePathKey: %v", err)
+	}
+	// Sealed at boot -> EncryptPathKey must fail with ErrBarrierSealed
+	if _, err := tinkOps.EncryptPathKey(pathKey); !errors.Is(err, crypt.ErrBarrierSealed) {
+		t.Fatalf("expected ErrBarrierSealed on zero-disk sealed TinkOps, got %v", err)
+	}
+
+	// Generate fresh master keyset purely in RAM (never touching disk) and unseal
+	mat, err := crypt.GenerateMasterKeysetBytes()
+	if err != nil {
+		t.Fatalf("GenerateMasterKeysetBytes: %v", err)
+	}
+	if err := tinkOps.UnsealFromKeyset(mat); err != nil {
+		t.Fatalf("UnsealFromKeyset: %v", err)
+	}
+	encPath, err := tinkOps.EncryptPathKey(pathKey)
+	if err != nil {
+		t.Fatalf("EncryptPathKey after unseal: %v", err)
+	}
+
+	// Seal wipes in-memory master AEAD -> DecryptPathKey fails
+	tinkOps.Seal()
+	if _, err := tinkOps.DecryptPathKey(encPath); !errors.Is(err, crypt.ErrBarrierSealed) {
+		t.Fatalf("expected ErrBarrierSealed after Seal, got %v", err)
+	}
+
+	// Re-unseal from Shamir-unwrapped bytes -> DecryptPathKey succeeds
+	if err := tinkOps.UnsealFromKeyset(mat); err != nil {
+		t.Fatalf("second UnsealFromKeyset: %v", err)
+	}
+	if _, err := tinkOps.DecryptPathKey(encPath); err != nil {
+		t.Fatalf("DecryptPathKey after re-unseal: %v", err)
+	}
+}
+
+func TestWALFailClosedReturnsErrorWhenClosed(t *testing.T) {
+	w, err := wal.Open(t.TempDir(), wal.DeriveKey([]byte("fail-closed-test")))
+	if err != nil {
+		t.Fatalf("wal.Open: %v", err)
+	}
+	_ = w.Close()
+
+	h := &Handler{WAL: w}
+	h.Config.WAL.FailClosed = true
+	if err := h.recordWAL("SECRET_WRITE", "secrets/test", "admin", nil); err == nil {
+		t.Fatalf("expected recordWAL to return error when WAL_FAIL_CLOSED=true and WAL is closed")
+	}
+
+	h.Config.WAL.FailClosed = false
+	if err := h.recordWAL("SECRET_WRITE", "secrets/test", "admin", nil); err != nil {
+		t.Fatalf("expected fail-open recordWAL to swallow error when WAL_FAIL_CLOSED=false, got %v", err)
 	}
 }

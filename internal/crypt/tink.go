@@ -29,6 +29,27 @@ type Tink struct {
 	Logger          *slog.Logger
 }
 
+// NewSealedTinkOps creates a Tink barrier that starts sealed with zero disk key access.
+// Used by Zero-Disk-Key Boot mode until Shamir or Cloud KMS Auto-Unseal restores the barrier in RAM.
+func NewSealedTinkOps() *Tink {
+	return &Tink{}
+}
+
+// GenerateMasterKeysetBytes creates a fresh AES-256-GCM Tink master keyset purely in RAM
+// (base64-encoded binary keyset matching the master.key wire format) without writing to disk.
+func GenerateMasterKeysetBytes() ([]byte, error) {
+	kh, err := keyset.NewHandle(aead.AES256GCMKeyTemplate())
+	if err != nil {
+		return nil, fmt.Errorf("crypt: generate master keyset: %w", err)
+	}
+	var buf bytes.Buffer
+	if err := insecurecleartextkeyset.Write(kh, keyset.NewBinaryWriter(&buf)); err != nil {
+		return nil, fmt.Errorf("crypt: serialize master keyset: %w", err)
+	}
+	encoded := base64.StdEncoding.EncodeToString(buf.Bytes())
+	return []byte(encoded), nil
+}
+
 // Seal drops the in-memory Tink master key handle and AEAD primitive until UnsealFromKeyset is called.
 func (t *Tink) Seal() {
 	t.mu.Lock()
@@ -37,13 +58,24 @@ func (t *Tink) Seal() {
 	t.MasterKeyHandle = nil
 }
 
-// UnsealFromKeyset restores the Tink master AEAD directly from unwrapped master.key bytes in memory.
+// UnsealFromKeyset restores the Tink master AEAD directly from unwrapped master.key bytes in memory
+// (supports both base64-encoded binary keysets and raw binary/JSON keysets).
 func (t *Tink) UnsealFromKeyset(rawKeyset []byte) error {
 	if len(rawKeyset) == 0 {
 		return errors.New("crypt: empty master keyset")
 	}
-	handle, err := insecurecleartextkeyset.Read(keyset.NewJSONReader(bytes.NewReader(rawKeyset)))
-	if err != nil {
+	var handle *keyset.Handle
+	var err error
+	if decoded, decErr := base64.StdEncoding.DecodeString(string(bytes.TrimSpace(rawKeyset))); decErr == nil && len(decoded) > 0 {
+		handle, err = insecurecleartextkeyset.Read(keyset.NewBinaryReader(bytes.NewReader(decoded)))
+	}
+	if handle == nil {
+		handle, err = insecurecleartextkeyset.Read(keyset.NewBinaryReader(bytes.NewReader(rawKeyset)))
+	}
+	if handle == nil {
+		handle, err = insecurecleartextkeyset.Read(keyset.NewJSONReader(bytes.NewReader(rawKeyset)))
+	}
+	if err != nil || handle == nil {
 		return fmt.Errorf("crypt: parse unwrapped master keyset: %w", err)
 	}
 	primitive, err := aead.New(handle)

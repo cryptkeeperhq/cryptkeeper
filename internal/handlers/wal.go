@@ -49,14 +49,19 @@ func (h *Handler) VerifyWAL(w http.ResponseWriter, r *http.Request) {
 	respondWithJSON(w, h.WAL.VerifyWithAnchor(body.ExpectedMinLSN, body.ExpectedHash))
 }
 
-// recordWAL appends a mutation to the WAL if enabled and logs any failure loudly.
-func (h *Handler) recordWAL(op, resource, actor string, payload map[string]interface{}) {
+// recordWAL appends a mutation to the WAL if enabled, logs any failure loudly,
+// and returns the error when WAL_FAIL_CLOSED=true so callers can abort the mutation.
+func (h *Handler) recordWAL(op, resource, actor string, payload map[string]interface{}) error {
 	if h.WAL == nil {
-		return
+		return nil
 	}
 	if _, err := h.WAL.Append(op, resource, actor, payload); err != nil {
 		if h.Config.Logger != nil {
-			h.Config.Logger.Error("WAL append failed", "op", op, "resource", resource, "error", err)
+			h.Config.Logger.Error("WAL append failed", "op", op, "resource", resource, "fail_closed", h.Config.WAL.FailClosed, "error", err)
+		}
+		if h.Config.WAL.FailClosed {
+			return err
 		}
 	}
+	return nil
 }

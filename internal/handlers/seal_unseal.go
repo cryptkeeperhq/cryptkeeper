@@ -272,14 +272,25 @@ func (h *Handler) InitShamirHandler(w http.ResponseWriter, r *http.Request) {
 		hexShares[i] = hex.EncodeToString(s)
 	}
 
-	// Cryptographically wrap the active barrier master material under the Shamir KEK
+	// Cryptographically wrap the active barrier master material under the Shamir KEK.
+	// In Zero-Disk-Key mode, no master.key exists on disk — generate a fresh Tink master
+	// keyset purely in RAM, wrap it under the Shamir KEK, and unseal in memory.
 	barrierMat := h.masterMaterial
 	if len(barrierMat) == 0 {
-		barrierMat = shamirKEK
+		genMat, genErr := crypt.GenerateMasterKeysetBytes()
+		if genErr != nil {
+			http.Error(w, "failed to generate in-memory barrier keyset: "+genErr.Error(), http.StatusInternalServerError)
+			return
+		}
+		barrierMat = genMat
 	}
 	wrappedMaster, err := wrapWithShamirKEK(shamirKEK, barrierMat)
 	if err != nil {
 		http.Error(w, "failed to wrap barrier key: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if err := h.applyLocalUnseal(barrierMat); err != nil {
+		http.Error(w, "failed to initialize in-memory barrier: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
 
@@ -315,6 +326,34 @@ func (h *Handler) InitShamirHandler(w http.ResponseWriter, r *http.Request) {
 		"key_fingerprint":     fp,
 		"auto_unseal_backend": autoBackend,
 	})
+}
+
+// tryAutoUnseal attempts to unseal a sealed node automatically at startup using
+// a configured Cloud KMS / HSM auto-unseal backend (zero disk master.key required).
+func (h *Handler) tryAutoUnseal() bool {
+	vaultSeal.mu.Lock()
+	defer vaultSeal.mu.Unlock()
+	if !vaultSeal.sealed || vaultSeal.autoUnsealBackend == "" || len(vaultSeal.autoUnsealWrapped) == 0 || len(vaultSeal.wrappedMasterKey) == 0 || h.KMS == nil {
+		return false
+	}
+	unwrappedKEK, err := h.KMS.UnwrapWithBackend(vaultSeal.autoUnsealBackend, vaultSeal.autoUnsealWrapped)
+	if err != nil {
+		return false
+	}
+	if vaultSeal.keyFingerprint != "" && keyFingerprintHex(unwrappedKEK) != vaultSeal.keyFingerprint {
+		return false
+	}
+	masterMat, err := unwrapWithShamirKEK(unwrappedKEK, vaultSeal.wrappedMasterKey)
+	if err != nil {
+		return false
+	}
+	if err := h.applyLocalUnseal(masterMat); err != nil {
+		return false
+	}
+	vaultSeal.sealed = false
+	vaultSeal.providedShares = nil
+	persistSealState(h.DB)
+	return true
 }
 
 func (h *Handler) SealHandler(w http.ResponseWriter, r *http.Request) {

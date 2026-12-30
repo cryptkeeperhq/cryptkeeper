@@ -42,6 +42,7 @@ type Config struct {
 		Dir              string
 		AnchorFile       string `mapstructure:"anchor_file"`
 		AnchorWebhookURL string `mapstructure:"anchor_webhook_url"`
+		FailClosed       bool   `mapstructure:"fail_closed"`
 	}
 
 	Database struct {
@@ -56,6 +57,7 @@ type Config struct {
 	Security struct {
 		MasterKey   string `mapstructure:"master_key"`
 		StartSealed bool   `mapstructure:"start_sealed"`
+		ZeroDiskKey bool   `mapstructure:"zero_disk_key"`
 	}
 
 	Sync struct {
@@ -177,6 +179,12 @@ func LoadConfig() (*Config, error) {
 	}
 	if strings.EqualFold(viper.GetString("CRYPTKEEPER_START_SEALED"), "true") || viper.GetString("CRYPTKEEPER_START_SEALED") == "1" {
 		cfg.Security.StartSealed = true
+	}
+	if strings.EqualFold(viper.GetString("CRYPTKEEPER_ZERO_DISK_KEY"), "true") || viper.GetString("CRYPTKEEPER_ZERO_DISK_KEY") == "1" {
+		cfg.Security.ZeroDiskKey = true
+	}
+	if strings.EqualFold(viper.GetString("WAL_FAIL_CLOSED"), "true") || viper.GetString("WAL_FAIL_CLOSED") == "1" {
+		cfg.WAL.FailClosed = true
 	}
 
 	opts := &slog.HandlerOptions{

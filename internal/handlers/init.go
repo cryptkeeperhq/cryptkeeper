@@ -57,12 +57,19 @@ type Handler struct {
 
 func Init(config *config.Config) *Handler {
 
-	// Initialize Crypto Operations Software or HSM
-	cryptOps, err := crypt.New(config, "software")
-	if err != nil {
-		log.Fatalf("Failed to initialize cryptographic operations: %v", err)
+	// Initialize Crypto Operations Software, HSM, or Zero-Disk-Key Sealed Barrier
+	var cryptOps crypt.CryptographicOperations
+	var err error
+	if config.Security.ZeroDiskKey {
+		cryptOps = crypt.NewSealedTinkOps()
+		config.Logger.Info("Zero-Disk-Key Boot enabled: no cleartext master.key read or written on disk")
+	} else {
+		cryptOps, err = crypt.New(config, "software")
+		if err != nil {
+			log.Fatalf("Failed to initialize cryptographic operations: %v", err)
+		}
+		config.Logger.Debug("Crypto Initialized...")
 	}
-	config.Logger.Debug("Crypto Initialized...")
 
 	// Initialize Postgres DB
 	db := db.Init(config)
@@ -70,14 +77,22 @@ func Init(config *config.Config) *Handler {
 	config.Logger.Debug(fmt.Sprintf("Connected to database [%s] on [%s:%d]", config.Database.Name, config.Database.Host, config.Database.Port))
 
 	// Initialize encrypted Write-Ahead Log (WAL)
-	masterMaterial, readErr := os.ReadFile("master.key")
-	if readErr != nil || len(masterMaterial) == 0 {
-		masterMaterial = []byte(config.Server.JWTKey)
+	var masterMaterial []byte
+	if !config.Security.ZeroDiskKey {
+		var readErr error
+		masterMaterial, readErr = os.ReadFile("master.key")
+		if readErr != nil || len(masterMaterial) == 0 {
+			masterMaterial = []byte(config.Server.JWTKey)
+		}
+	}
+	walSeed := masterMaterial
+	if len(walSeed) == 0 {
+		walSeed = []byte(config.Server.JWTKey)
 	}
 
 	var walLog *wal.WAL
 	if config.WAL.Enabled {
-		walKey := wal.DeriveKey(masterMaterial)
+		walKey := wal.DeriveKey(walSeed)
 		walLog, err = wal.Open(config.WAL.Dir, walKey)
 		if err != nil {
 			log.Fatalf("Failed to initialize WAL in %s: %v", config.WAL.Dir, err)
@@ -186,14 +201,18 @@ func Init(config *config.Config) *Handler {
 		masterMaterial: matCopy,
 	}
 
-	// Load persisted Shamir seal state (survives pod restarts); also honor explicit start_sealed mode
+	// Load persisted Shamir seal state (survives pod restarts); honor zero_disk_key / start_sealed modes
 	initSealStore(db, h)
-	if config.Security.StartSealed && !h.IsSealed() {
+	if (config.Security.ZeroDiskKey || config.Security.StartSealed) && !h.IsSealed() {
 		vaultSeal.mu.Lock()
 		vaultSeal.sealed = true
 		vaultSeal.mu.Unlock()
 		h.applyLocalSeal()
-		config.Logger.Info("CryptKeeper started in sealed mode (CRYPTKEEPER_START_SEALED=true); awaiting Shamir/Auto-Unseal")
+		if h.tryAutoUnseal() {
+			config.Logger.Info("CryptKeeper auto-unsealed via configured KMS/HSM backend (zero disk key)")
+		} else {
+			config.Logger.Info("CryptKeeper started in sealed mode; awaiting Shamir/Auto-Unseal")
+		}
 	}
 
 	// Reload or remove custom KMS backends, features, PKI certs, and seal state when another node broadcasts a change
@@ -565,7 +584,9 @@ func (h *Handler) logAction(username string, action string, secretID *string, de
 	if secretID != nil && *secretID != "" {
 		resource = *secretID
 	}
-	h.recordWAL(action, resource, username, details)
+	if err := h.recordWAL(action, resource, username, details); err != nil {
+		return fmt.Errorf("wal fail-closed: %w", err)
+	}
 
 	logEntry := models.AuditLog{
 		Username:  username,
