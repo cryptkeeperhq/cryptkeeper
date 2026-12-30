@@ -281,6 +281,7 @@ func Init(config *config.Config) *Handler {
 		}
 		config.Logger.Info("KMIP server TLS configured with dynamic certificate hot-swap and RBAC", "tls_mode", config.KMIP.TLSMode)
 		h.KMIP = kmip.NewServer(kmipCfg, kmsSvc, walLog, config.Logger)
+		h.KMIP.AttachDB(db)
 	}
 
 	// Leader-Only Automated Key Rotation Scheduler (checks every 60s)

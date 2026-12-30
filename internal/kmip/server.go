@@ -18,6 +18,7 @@ import (
 	"github.com/cryptkeeperhq/cryptkeeper/internal/kms"
 	"github.com/cryptkeeperhq/cryptkeeper/internal/models"
 	"github.com/cryptkeeperhq/cryptkeeper/internal/wal"
+	"github.com/go-pg/pg/v10"
 )
 
 // ServerConfig configures the OASIS KMIP 1.4/2.1 TLS/mTLS server.
@@ -48,6 +49,16 @@ type OperationLog struct {
 	Status    string    `json:"status"`
 }
 
+type kmipOperationRow struct {
+	tableName struct{}  `pg:"kmip_operations"`
+	ID        int64     `pg:"id,pk"`
+	Timestamp time.Time `pg:"timestamp"`
+	Client    string    `pg:"client"`
+	Operation string    `pg:"operation"`
+	ObjectID  string    `pg:"object_id"`
+	Status    string    `pg:"status"`
+}
+
 // ServerStatus reports live KMIP server telemetry.
 type ServerStatus struct {
 	Enabled         bool           `json:"enabled"`
@@ -65,6 +76,7 @@ type Server struct {
 	cfg      ServerConfig
 	kms      *kms.Service
 	wal      *wal.WAL
+	db       *pg.DB
 	logger   *slog.Logger
 	listener net.Listener
 
@@ -74,6 +86,28 @@ type Server struct {
 	mu        sync.RWMutex
 	listening bool
 	recentOps []OperationLog
+}
+
+// AttachDB attaches a PostgreSQL database so KMIP operation counts and recent
+// operation logs are shared cluster-wide across all HA replicas.
+func (s *Server) AttachDB(db *pg.DB) {
+	if db == nil {
+		return
+	}
+	_, _ = db.Exec(`
+		CREATE TABLE IF NOT EXISTS kmip_operations (
+			id BIGSERIAL PRIMARY KEY,
+			timestamp TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+			client TEXT NOT NULL DEFAULT '',
+			operation TEXT NOT NULL DEFAULT '',
+			object_id TEXT NOT NULL DEFAULT '',
+			status TEXT NOT NULL DEFAULT ''
+		);
+		CREATE INDEX IF NOT EXISTS idx_kmip_operations_id_desc ON kmip_operations (id DESC);
+	`)
+	s.mu.Lock()
+	s.db = db
+	s.mu.Unlock()
 }
 
 // NewServer constructs a KMIP Server backed by kms.Service.
@@ -173,25 +207,49 @@ func (s *Server) Stop() error {
 // Status returns live KMIP server telemetry for REST / UI.
 func (s *Server) Status() ServerStatus {
 	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	recent := make([]OperationLog, len(s.recentOps))
+	db := s.db
+	listening := s.listening
+	ln := s.listener
+	localRecent := make([]OperationLog, len(s.recentOps))
 	for i := range s.recentOps {
-		recent[len(s.recentOps)-1-i] = s.recentOps[i]
+		localRecent[len(s.recentOps)-1-i] = s.recentOps[i]
+	}
+	s.mu.RUnlock()
+
+	total := s.totalOps.Load()
+	recent := localRecent
+
+	if db != nil {
+		if cnt, err := db.Model((*kmipOperationRow)(nil)).Count(); err == nil {
+			total = int64(cnt)
+		}
+		var rows []kmipOperationRow
+		if err := db.Model(&rows).Order("id DESC").Limit(50).Select(); err == nil {
+			recent = make([]OperationLog, 0, len(rows))
+			for _, r := range rows {
+				recent = append(recent, OperationLog{
+					Timestamp: r.Timestamp,
+					Client:    r.Client,
+					Operation: r.Operation,
+					ObjectID:  r.ObjectID,
+					Status:    r.Status,
+				})
+			}
+		}
 	}
 
 	addr := s.cfg.Addr
-	if s.listener != nil {
-		addr = s.listener.Addr().String()
+	if ln != nil {
+		addr = ln.Addr().String()
 	}
 
 	return ServerStatus{
 		Enabled:         true,
-		Listening:       s.listening,
+		Listening:       listening,
 		Address:         addr,
 		Protocol:        "OASIS KMIP 1.4 / 2.1 (TTLV over TLS/mTLS)",
 		ActiveSessions:  s.activeSessions.Load(),
-		TotalOperations: s.totalOps.Load(),
+		TotalOperations: total,
 		SupportedOps: []string{
 			"DiscoverVersions", "Query", "Create", "CreateKeyPair", "Register",
 			"Rekey", "Locate", "Get", "GetAttributes", "Activate", "Revoke",
@@ -202,10 +260,12 @@ func (s *Server) Status() ServerStatus {
 }
 
 func (s *Server) recordOp(client, op, objID, status string) {
+	now := time.Now().UTC()
 	s.totalOps.Add(1)
 	s.mu.Lock()
+	db := s.db
 	entry := OperationLog{
-		Timestamp: time.Now().UTC(),
+		Timestamp: now,
 		Client:    client,
 		Operation: op,
 		ObjectID:  objID,
@@ -217,6 +277,17 @@ func (s *Server) recordOp(client, op, objID, status string) {
 		s.recentOps = append(s.recentOps, entry)
 	}
 	s.mu.Unlock()
+
+	if db != nil {
+		row := &kmipOperationRow{
+			Timestamp: now,
+			Client:    client,
+			Operation: op,
+			ObjectID:  objID,
+			Status:    status,
+		}
+		_, _ = db.Model(row).Insert()
+	}
 }
 
 func (s *Server) acceptLoop(ln net.Listener) {
