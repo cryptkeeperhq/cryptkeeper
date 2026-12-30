@@ -25,24 +25,19 @@ func init() {
 		passwordStdin bool
 		noBrowser     bool
 		tokenInput    string
-		roleID        string
-		secretID      string
 	)
 
 	loginCmd := &cobra.Command{
 		Use:   "login",
-		Short: "Sign in via browser (SSO/OIDC or password), service token, or AppRole",
+		Short: "Sign in via browser (SSO/OIDC or password), service token, or username/password",
 		Example: `  # Browser sign-in (works with SSO/OIDC & local accounts — recommended)
   cryptkeeper-cli auth login --url http://cryptkeeper.local
 
   # Headless username/password login
   cryptkeeper-cli auth login --url http://cryptkeeper.local -u admin
 
-  # Service token login (CI/CD)
-  cryptkeeper-cli auth login --url http://cryptkeeper.local --token ck_...
-
-  # AppRole login (automation)
-  cryptkeeper-cli auth login --url https://ck.corp.internal --role-id <id> --secret-id <secret>`,
+  # Service token login (CI/CD & automation — create in UI under Access & RBAC -> Service Tokens)
+  cryptkeeper-cli auth login --url http://cryptkeeper.local --token ck_...`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			store, _ := loadCredentialStore()
 			profName := activeProfileName(store)
@@ -88,27 +83,6 @@ func init() {
 				savedToken = effectiveToken
 				savedUser = "token"
 				method = "token"
-
-			case roleID != "" || secretID != "":
-				if roleID == "" || secretID == "" {
-					return fmt.Errorf("both --role-id and --secret-id are required for AppRole login")
-				}
-				raw, err := doAPIWith(targetURL, "", cacert, insecure, "POST", "/auth/role", map[string]string{
-					"role_id":   roleID,
-					"secret_id": secretID,
-				})
-				if err != nil {
-					return err
-				}
-				var res struct {
-					Token string `json:"token"`
-				}
-				if err := json.Unmarshal(raw, &res); err != nil || res.Token == "" {
-					return fmt.Errorf("server did not return a token")
-				}
-				savedToken = res.Token
-				savedUser = "approle:" + roleID
-				method = "approle"
 
 			case username != "" || password != "" || passwordStdin || noBrowser:
 				if username == "" {
@@ -197,8 +171,6 @@ func init() {
 	loginCmd.Flags().BoolVar(&passwordStdin, "password-stdin", false, "Read password from stdin")
 	loginCmd.Flags().BoolVar(&noBrowser, "no-browser", false, "Disable browser SSO flow and prompt for username/password in terminal")
 	loginCmd.Flags().StringVar(&tokenInput, "token-value", "", "Authenticate with an existing service token (ck_...) or JWT")
-	loginCmd.Flags().StringVar(&roleID, "role-id", "", "AppRole Role ID")
-	loginCmd.Flags().StringVar(&secretID, "secret-id", "", "AppRole Secret ID")
 	authCmd.AddCommand(loginCmd)
 
 	statusCmd := &cobra.Command{

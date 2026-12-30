@@ -45,8 +45,42 @@ func init() {
 		},
 	})
 
-	secretsCmd.AddCommand(&cobra.Command{
-		Use:   "mkns <namespace-path>",
+	nsCmd := &cobra.Command{
+		Use:     "namespace",
+		Aliases: []string{"ns"},
+		Short:   "Manage secret namespaces (paths)",
+	}
+	nsCmd.AddCommand(&cobra.Command{
+		Use:   "list",
+		Short: "List all secret namespaces",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			raw, err := doAPI("GET", "/paths", nil)
+			if err != nil {
+				return err
+			}
+			if wantsJSON() {
+				printPrettyJSON(raw)
+				return nil
+			}
+			var paths []struct {
+				ID         string `json:"id"`
+				Path       string `json:"path"`
+				EngineType string `json:"engine_type"`
+			}
+			if err := json.Unmarshal(raw, &paths); err != nil {
+				printPrettyJSON(raw)
+				return nil
+			}
+			rows := make([][]string, 0, len(paths))
+			for _, p := range paths {
+				rows = append(rows, []string{p.Path, p.EngineType, p.ID})
+			}
+			printTable([]string{"PATH", "ENGINE", "ID"}, rows)
+			return nil
+		},
+	})
+	nsCmd.AddCommand(&cobra.Command{
+		Use:   "create <namespace-path>",
 		Short: "Create a new KV secret namespace (e.g. /projects/payments)",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -58,6 +92,23 @@ func init() {
 			return nil
 		},
 	})
+	secretsCmd.AddCommand(nsCmd)
+
+	mknsLegacy := &cobra.Command{
+		Use:    "mkns <namespace-path>",
+		Short:  "Create a new KV secret namespace (alias for `secrets namespace create`)",
+		Hidden: true,
+		Args:   cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			raw, err := doAPI("POST", "/paths", map[string]string{"path": args[0], "engine_type": "kv"})
+			if err != nil {
+				return err
+			}
+			printPrettyJSON(raw)
+			return nil
+		},
+	}
+	secretsCmd.AddCommand(mknsLegacy)
 
 	secretsCmd.AddCommand(&cobra.Command{
 		Use:   "list <namespace-path>",
@@ -138,7 +189,7 @@ func init() {
 				}
 			}
 			if pathID == "" {
-				return fmt.Errorf("namespace %q not found (create it with `cryptkeeper-cli secrets mkns %s`)", args[0], args[0])
+				return fmt.Errorf("namespace %q not found (create it with `cryptkeeper-cli secrets namespace create %s`)", args[0], args[0])
 			}
 			raw, err := doAPI("POST", "/secrets?path="+args[0], map[string]string{
 				"path_id": pathID,

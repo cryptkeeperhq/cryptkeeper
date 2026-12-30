@@ -19,11 +19,8 @@ Credentials are stored per-profile in `~/.cryptkeeper/credentials.json` (`0600`)
 # Headless username/password sign-in (prompts for hidden password)
 ./cryptkeeper-cli auth login --url http://cryptkeeper.local -u admin
 
-# Sign in with a machine Service Token (validated against server)
+# Sign in with a machine Service Token (validated against server; create in UI under Access & RBAC -> Service Tokens)
 ./cryptkeeper-cli auth login --url http://cryptkeeper.local --token ck_...
-
-# Sign in with AppRole (automation)
-./cryptkeeper-cli auth login --url https://ck.corp.internal --role-id <id> --secret-id <secret>
 
 # Named profiles (--profile prod / --profile staging)
 ./cryptkeeper-cli auth login --profile prod --url https://ck.corp.internal
@@ -58,7 +55,7 @@ For CI/CD pipelines, environment variables override saved profiles:
 
 # Secrets Vault (alias: kv)
 ./cryptkeeper-cli secrets paths
-./cryptkeeper-cli secrets mkns /projects/app
+./cryptkeeper-cli secrets namespace create /projects/app
 ./cryptkeeper-cli secrets put /projects/app db_pass "s3cr3t"
 ./cryptkeeper-cli secrets get /projects/app db_pass --raw
 

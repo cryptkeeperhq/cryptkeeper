@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/cryptkeeperhq/cryptkeeper/internal/db"
@@ -245,6 +246,10 @@ func (h *Handler) CreatePath(w http.ResponseWriter, r *http.Request) {
 	})
 
 	if err != nil {
+		if strings.Contains(err.Error(), "23505") || strings.Contains(err.Error(), "paths_path_key") {
+			http.Error(w, fmt.Sprintf("namespace %q already exists", path.Path), http.StatusConflict)
+			return
+		}
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
