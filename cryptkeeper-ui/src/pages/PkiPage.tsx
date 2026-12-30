@@ -11,6 +11,8 @@ import {
   Sparkles,
   FileCheck2,
   Search,
+  Power,
+  Trash2,
 } from 'lucide-react';
 import { api } from '../api';
 import { IntermediateCA, IssuedBundle, IssuedCertificate, PKIProfile } from '../types';
@@ -235,6 +237,33 @@ export const PkiPage: React.FC = () => {
       setPemOutput({ title: `CA Certificate Chain — ${ca.name}`, content: pem });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load chain');
+    }
+  };
+
+  const handleToggleIntermediateStatus = async (ca: IntermediateCA) => {
+    const nextStatus = ca.status === 'active' ? 'disabled' : 'active';
+    setError('');
+    try {
+      await api.put(`/pki/v2/intermediates/${ca.id}/status`, { status: nextStatus });
+      setNotice(`Intermediate CA "${ca.name}" ${nextStatus === 'active' ? 're-enabled' : 'disabled'} — KMIP TLS trust synced across cluster`);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update Sub-CA status');
+    }
+  };
+
+  const handleDeleteIntermediate = async (ca: IntermediateCA) => {
+    if (!window.confirm(`Permanently delete Intermediate CA "${ca.name}"? Certificates already issued by it will no longer be trusted for KMIP mTLS.`)) {
+      return;
+    }
+    setError('');
+    try {
+      await api.del(`/pki/v2/intermediates/${ca.id}`);
+      if (issueSubId === ca.id) setIssueSubId('');
+      setNotice(`Deleted Intermediate CA "${ca.name}"`);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to delete Sub-CA');
     }
   };
 
@@ -515,10 +544,16 @@ export const PkiPage: React.FC = () => {
                         className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border ${
                           ca.status === 'active'
                             ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
-                            : 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                            : ca.status === 'disabled'
+                              ? 'bg-slate-500/15 text-slate-400 border-slate-600/40'
+                              : 'bg-amber-500/15 text-amber-300 border-amber-500/30'
                         }`}
                       >
-                        {ca.status === 'active' ? 'ACTIVE' : 'PENDING EXTERNAL ROOT SIGN'}
+                        {ca.status === 'active'
+                          ? 'ACTIVE'
+                          : ca.status === 'disabled'
+                            ? 'DISABLED'
+                            : 'PENDING EXTERNAL ROOT SIGN'}
                       </span>
                     </div>
                     <div className="text-xs text-slate-400 mt-1">
@@ -553,26 +588,51 @@ export const PkiPage: React.FC = () => {
                   </div>
                 )}
 
-                {ca.status === 'active' && (
-                  <div className="flex flex-wrap gap-2 pt-2 border-t border-slate-800">
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800">
+                  <div className="flex flex-wrap gap-2">
+                    {ca.status === 'active' && (
+                      <button
+                        onClick={() => {
+                          setIssueSubId(ca.id);
+                          setIssuedBundle(null);
+                          setPanel('issue');
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/30 border border-indigo-500/30 text-xs text-indigo-300"
+                      >
+                        Issue Cert
+                      </button>
+                    )}
+                    {ca.status !== 'pending_csr' && (
+                      <>
+                        <button onClick={() => handleViewChain(ca)} className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-200">
+                          CA Chain PEM
+                        </button>
+                        <button onClick={() => handleViewCRL(ca)} className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-200">
+                          Live CRL
+                        </button>
+                      </>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    {ca.status !== 'pending_csr' && (
+                      <button
+                        onClick={() => handleToggleIntermediateStatus(ca)}
+                        title={ca.status === 'active' ? 'Disable Sub-CA (excludes from issuance & KMIP mTLS)' : 'Re-enable Sub-CA'}
+                        className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-300 flex items-center gap-1"
+                      >
+                        <Power className="w-3.5 h-3.5" />
+                        {ca.status === 'active' ? 'Disable' : 'Enable'}
+                      </button>
+                    )}
                     <button
-                      onClick={() => {
-                        setIssueSubId(ca.id);
-                        setIssuedBundle(null);
-                        setPanel('issue');
-                      }}
-                      className="px-3 py-1.5 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/30 border border-indigo-500/30 text-xs text-indigo-300"
+                      onClick={() => handleDeleteIntermediate(ca)}
+                      title="Delete Intermediate CA"
+                      className="p-1.5 rounded-lg bg-red-500/10 hover:bg-red-500/20 border border-red-500/20 text-red-400"
                     >
-                      Issue Cert
-                    </button>
-                    <button onClick={() => handleViewChain(ca)} className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-200">
-                      CA Chain PEM
-                    </button>
-                    <button onClick={() => handleViewCRL(ca)} className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-200">
-                      Live CRL
+                      <Trash2 className="w-3.5 h-3.5" />
                     </button>
                   </div>
-                )}
+                </div>
               </div>
             ))}
           </div>

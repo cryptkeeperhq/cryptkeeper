@@ -90,6 +90,7 @@ func SupportedProfiles() []ProfileSpec {
 type Store interface {
 	SaveIntermediate(ca *models.IntermediateCA) error
 	UpdateIntermediate(ca *models.IntermediateCA) error
+	DeleteIntermediate(id string) error
 	GetIntermediate(idOrName string) (*models.IntermediateCA, error)
 	ListIntermediates(tenantID string) ([]models.IntermediateCA, error)
 	SaveCertificate(cert *models.IssuedCertificate) error
@@ -110,6 +111,11 @@ func (s *PostgresStore) SaveIntermediate(ca *models.IntermediateCA) error {
 
 func (s *PostgresStore) UpdateIntermediate(ca *models.IntermediateCA) error {
 	_, err := s.DB.Model(ca).WherePK().Update()
+	return err
+}
+
+func (s *PostgresStore) DeleteIntermediate(id string) error {
+	_, err := s.DB.Model((*models.IntermediateCA)(nil)).Where("id = ?", id).Delete()
 	return err
 }
 
@@ -195,6 +201,13 @@ func (m *MemoryStore) SaveIntermediate(ca *models.IntermediateCA) error {
 
 func (m *MemoryStore) UpdateIntermediate(ca *models.IntermediateCA) error {
 	return m.SaveIntermediate(ca)
+}
+
+func (m *MemoryStore) DeleteIntermediate(id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.cas, id)
+	return nil
 }
 
 func (m *MemoryStore) GetIntermediate(idOrName string) (*models.IntermediateCA, error) {
@@ -636,6 +649,46 @@ func (s *Service) CreateDevIntermediate(name, commonName, org, tenantID, actor s
 	subPEM := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: subDER}))
 
 	return s.ActivateIntermediate(subCA.ID, subPEM, rootPEM, actor)
+}
+
+// SetIntermediateStatus enables ("active") or disables ("disabled") an Intermediate CA.
+// Disabled Sub-CAs are excluded from leaf issuance, KMIP server TLS cert minting, and mTLS client verification.
+func (s *Service) SetIntermediateStatus(id, status, actor string) (*models.IntermediateCA, error) {
+	status = strings.ToLower(strings.TrimSpace(status))
+	if status != "active" && status != "disabled" {
+		return nil, fmt.Errorf("pki: invalid intermediate status %q (must be active or disabled)", status)
+	}
+	ca, err := s.store.GetIntermediate(id)
+	if err != nil {
+		return nil, err
+	}
+	if status == "active" && strings.TrimSpace(ca.CertificatePEM) == "" {
+		return nil, errors.New("pki: cannot activate pending CSR without a signed certificate")
+	}
+	ca.Status = status
+	ca.UpdatedAt = time.Now().UTC()
+	if err := s.store.UpdateIntermediate(ca); err != nil {
+		return nil, err
+	}
+	s.logWAL("PKI_SUBCA_STATUS", "pki/subca/"+ca.Name, actor, map[string]interface{}{
+		"id": ca.ID, "status": status,
+	})
+	return ca, nil
+}
+
+// DeleteIntermediate permanently removes an Intermediate CA record from the store.
+func (s *Service) DeleteIntermediate(id, actor string) error {
+	ca, err := s.store.GetIntermediate(id)
+	if err != nil {
+		return err
+	}
+	if err := s.store.DeleteIntermediate(ca.ID); err != nil {
+		return err
+	}
+	s.logWAL("PKI_SUBCA_DELETE", "pki/subca/"+ca.Name, actor, map[string]interface{}{
+		"id": ca.ID, "common_name": ca.CommonName,
+	})
+	return nil
 }
 
 // IssueCertificateRequest defines parameters for issuing an end-entity X.509 certificate.

@@ -48,6 +48,7 @@ type Handler struct {
 	SyncManager *sync.Manager
 	Cluster     cluster.Coordinator
 	KMIP        *kmip.Server
+	kmipCertMgr *kmipCertManager
 	Webhooks    *webhooks.Dispatcher
 	JWTKey      []byte
 }
@@ -137,6 +138,9 @@ func Init(config *config.Config) *Handler {
 		}
 	})
 
+	// Initialize KMIP dynamic TLS certificate manager (hot-swaps on Sub-CA activation/changes)
+	kmipCertMgr := newKMIPCertManager(config, pkiSvc)
+
 	// Reload or remove custom KMS backends automatically when another node broadcasts a change
 	coord.Subscribe(func(ev cluster.Event) {
 		switch ev.Type {
@@ -155,6 +159,8 @@ func Init(config *config.Config) *Handler {
 			}
 		case "alert_webhook_updated":
 			kms.GlobalAlertManager.SetWebhookURL(ev.Resource)
+		case "pki_ca_changed":
+			kmipCertMgr.Invalidate()
 		}
 	})
 
@@ -172,18 +178,9 @@ func Init(config *config.Config) *Handler {
 			CAFile:           config.KMIP.CaFile,
 			RequireClient:    config.KMIP.RequireClientCert,
 			VerifyClientCert: pkiSvc.VerifyClientCertChain,
+			TLSConfig:        buildKMIPTLSConfig(config, pkiSvc, kmipCertMgr),
 		}
-		// Prefer a server certificate issued by CryptKeeper's own PKI over the
-		// static cert files, so KMIP clients verify the server against the same
-		// CA chain that issued their client certificates (the closed trust loop).
-		// Falls back to the configured files when no active intermediate exists
-		// yet (fresh install, PKI not set up yet).
-		if serverCert, certErr := issueKMIPServerCert(config, pkiSvc); certErr == nil {
-			kmipCfg.TLSConfig = buildKMIPTLSConfig(config, pkiSvc, serverCert)
-			config.Logger.Info("KMIP server certificate issued by CryptKeeper PKI")
-		} else {
-			config.Logger.Warn("KMIP: could not issue server certificate from PKI; falling back to configured cert files", "error", certErr)
-		}
+		config.Logger.Info("KMIP server TLS configured with dynamic certificate hot-swap", "tls_mode", config.KMIP.TLSMode)
 		kmipServer = kmip.NewServer(kmipCfg, kmsSvc, walLog, config.Logger)
 	}
 
@@ -192,7 +189,7 @@ func Init(config *config.Config) *Handler {
 		walLog.SetOnAppend(siem.GlobalStreamer.ForwardAsync)
 	}
 
-	h := &Handler{DB: db, Config: *config, CryptoOps: cryptOps, WAL: walLog, KMS: kmsSvc, PKI: pkiSvc, ACME: acmeEngine, Transform: transformSvc, SyncManager: syncMgr, Cluster: coord, KMIP: kmipServer, Webhooks: webhookDisp, JWTKey: []byte(config.Server.JWTKey)}
+	h := &Handler{DB: db, Config: *config, CryptoOps: cryptOps, WAL: walLog, KMS: kmsSvc, PKI: pkiSvc, ACME: acmeEngine, Transform: transformSvc, SyncManager: syncMgr, Cluster: coord, KMIP: kmipServer, kmipCertMgr: kmipCertMgr, Webhooks: webhookDisp, JWTKey: []byte(config.Server.JWTKey)}
 
 	// Leader-Only Automated Key Rotation Scheduler (checks every 60s)
 	go func() {
@@ -486,6 +483,8 @@ func (h *Handler) NewHandler() *mux.Router {
 	pkiV2Router.Handle("/intermediates/import", h.RequirePermission("pki", "admin", http.HandlerFunc(h.ImportIntermediate))).Methods("POST")
 	pkiV2Router.Handle("/intermediates/dev", h.RequirePermission("pki", "admin", http.HandlerFunc(h.CreateDevIntermediate))).Methods("POST")
 	pkiV2Router.Handle("/intermediates/{id}/activate", h.RequirePermission("pki", "admin", http.HandlerFunc(h.ActivateIntermediate))).Methods("POST")
+	pkiV2Router.Handle("/intermediates/{id}/status", h.RequirePermission("pki", "admin", http.HandlerFunc(h.UpdateIntermediateStatus))).Methods("PUT")
+	pkiV2Router.Handle("/intermediates/{id}", h.RequirePermission("pki", "admin", http.HandlerFunc(h.DeleteIntermediate))).Methods("DELETE")
 	pkiV2Router.Handle("/intermediates/{id}/chain", http.HandlerFunc(h.DownloadIntermediateChain)).Methods("GET")
 	pkiV2Router.Handle("/intermediates/{id}/crl", http.HandlerFunc(h.DownloadIntermediateCRL)).Methods("GET")
 	pkiV2Router.Handle("/certificates", http.HandlerFunc(h.ListIssuedCertificates)).Methods("GET")

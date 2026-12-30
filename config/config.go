@@ -29,10 +29,12 @@ type Config struct {
 		Enabled           bool
 		Host              string
 		Port              int
-		CertFile          string `mapstructure:"cert_file"`
-		KeyFile           string `mapstructure:"key_file"`
-		CaFile            string `mapstructure:"ca"`
-		RequireClientCert bool   `mapstructure:"require_client_cert"`
+		CertFile          string   `mapstructure:"cert_file"`
+		KeyFile           string   `mapstructure:"key_file"`
+		CaFile            string   `mapstructure:"ca"`
+		RequireClientCert bool     `mapstructure:"require_client_cert"`
+		TLSMode           string   `mapstructure:"tls_mode"`    // "auto-pki" (default) or "static"
+		ServerSANs        []string `mapstructure:"server_sans"` // Extra DNS/IP SANs for PKI-issued KMIP server cert
 	}
 
 	WAL struct {
@@ -108,6 +110,23 @@ func LoadConfig() (*Config, error) {
 	}
 	if cfg.KMIP.Port == 0 {
 		cfg.KMIP.Port = 5696
+	}
+	if cfg.KMIP.TLSMode == "" {
+		cfg.KMIP.TLSMode = "auto-pki"
+	}
+	if m := strings.TrimSpace(viper.GetString("KMIP_TLS_MODE")); m != "" {
+		cfg.KMIP.TLSMode = m
+	}
+	if sans := strings.TrimSpace(viper.GetString("KMIP_SERVER_SANS")); sans != "" {
+		var list []string
+		for _, s := range strings.Split(sans, ",") {
+			if t := strings.TrimSpace(s); t != "" {
+				list = append(list, t)
+			}
+		}
+		if len(list) > 0 {
+			cfg.KMIP.ServerSANs = list
+		}
 	}
 	if cfg.WAL.Dir == "" {
 		cfg.WAL.Dir = "./data/wal"

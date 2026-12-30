@@ -5,9 +5,19 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/cryptkeeperhq/cryptkeeper/internal/cluster"
 	"github.com/cryptkeeperhq/cryptkeeper/internal/pki"
 	"github.com/gorilla/mux"
 )
+
+func (h *Handler) notifyPKIChange(caID string) {
+	if h.kmipCertMgr != nil {
+		h.kmipCertMgr.Invalidate()
+	}
+	if h.Cluster != nil {
+		_ = h.Cluster.Broadcast(cluster.Event{Type: "pki_ca_changed", Resource: caID})
+	}
+}
 
 func (h *Handler) ListPKIProfiles(w http.ResponseWriter, r *http.Request) {
 	respondWithJSON(w, pki.SupportedProfiles())
@@ -52,6 +62,7 @@ func (h *Handler) ActivateIntermediate(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	h.notifyPKIChange(ca.ID)
 	respondWithJSON(w, ca)
 }
 
@@ -66,6 +77,7 @@ func (h *Handler) ImportIntermediate(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	h.notifyPKIChange(ca.ID)
 	w.WriteHeader(http.StatusCreated)
 	respondWithJSON(w, ca)
 }
@@ -83,8 +95,36 @@ func (h *Handler) CreateDevIntermediate(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	h.notifyPKIChange(ca.ID)
 	w.WriteHeader(http.StatusCreated)
 	respondWithJSON(w, ca)
+}
+
+func (h *Handler) UpdateIntermediateStatus(w http.ResponseWriter, r *http.Request) {
+	id := mux.Vars(r)["id"]
+	var body struct {
+		Status string `json:"status"`
+	}
+	if err := decodeJSONBody(w, r, &body); err != nil {
+		return
+	}
+	ca, err := h.PKI.SetIntermediateStatus(id, body.Status, actorFromRequest(r))
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	h.notifyPKIChange(ca.ID)
+	respondWithJSON(w, ca)
+}
+
+func (h *Handler) DeleteIntermediate(w http.ResponseWriter, r *http.Request) {
+	id := mux.Vars(r)["id"]
+	if err := h.PKI.DeleteIntermediate(id, actorFromRequest(r)); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	h.notifyPKIChange(id)
+	respondWithJSON(w, map[string]string{"status": "deleted", "id": id})
 }
 
 func (h *Handler) DownloadIntermediateChain(w http.ResponseWriter, r *http.Request) {

@@ -205,7 +205,7 @@ export interface IntermediateCA {
   common_name: string;
   organization?: string;
   algorithm: string;
-  status: 'pending_csr' | 'active' | 'revoked';
+  status: 'pending_csr' | 'active' | 'disabled' | 'revoked';
   csr_pem?: string;
   certificate_pem?: string;
   chain_pem?: string;
