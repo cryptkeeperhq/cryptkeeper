@@ -125,17 +125,58 @@ export const KmsPage: React.FC = () => {
     setNotice(`Copied ${label} to clipboard`);
   };
 
+  const selectedBackendObj = useMemo(
+    () => backends.find((b) => b.id === newBackend) || null,
+    [backends, newBackend]
+  );
+  const isCloudProvisionableBackend = !!selectedBackendObj && ['aws-kms', 'azure-kms', 'azure-hsm'].includes(selectedBackendObj.type);
+  const isCloudCMKMode = isCloudProvisionableBackend && (newKeyMode === 'cloud-native' || newKeyMode === 'cloud-byok');
+
+  const availableAlgorithms = useMemo(() => {
+    if (!isCloudCMKMode) return algorithms;
+    const allowed = new Set(
+      newKeyMode === 'cloud-byok'
+        ? ['AES-256-GCM']
+        : selectedBackendObj?.type === 'aws-kms'
+        ? ['AES-256-GCM', 'RSA-2048', 'RSA-4096', 'ECDSA-P256', 'ECDSA-P384']
+        : ['RSA-2048', 'RSA-4096', 'ECDSA-P256', 'ECDSA-P384']
+    );
+    return algorithms.filter((a) => allowed.has(a.name));
+  }, [algorithms, isCloudCMKMode, newKeyMode, selectedBackendObj]);
+
+  const custodySummary = useMemo(() => {
+    if (!selectedBackendObj || selectedBackendObj.type === 'postgres') {
+      return 'Generated inside CryptKeeper · encrypted key material & metadata stored in PostgreSQL (backed by Encrypted WAL).';
+    }
+    if (selectedBackendObj.type === 'memory') {
+      return 'Generated inside CryptKeeper · stored in ephemeral RAM only (lost on restart; never written to disk).';
+    }
+    if (selectedBackendObj.type === 'softhsm') {
+      return 'Generated inside CryptKeeper · key material wrapped by SoftHSM2/PKCS#11 KEK and stored in PostgreSQL.';
+    }
+    if (newKeyMode === 'cloud-native') {
+      return selectedBackendObj.type === 'aws-kms'
+        ? 'Generated & held inside AWS KMS · CryptKeeper stores metadata + returned ARN in PostgreSQL and orchestrates full NIST lifecycle (Activate, Rotate, Deactivate, Destroy).'
+        : 'Generated & held inside Azure Key Vault · CryptKeeper stores metadata + returned Key URL in PostgreSQL and orchestrates full NIST lifecycle.';
+    }
+    if (newKeyMode === 'cloud-byok') {
+      return 'Generated inside CryptKeeper (256-bit) · wrapped & imported into AWS KMS via RSA-OAEP-SHA256. CryptKeeper retains an encrypted custody copy for instant kill-switch revocation.';
+    }
+    return `Generated inside CryptKeeper · wrapped by ${selectedBackendObj.name}'s root KEK and stored in PostgreSQL (supports Post-Quantum keys).`;
+  }, [selectedBackendObj, newKeyMode]);
+
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
     try {
+      const effectiveMode = isCloudProvisionableBackend ? newKeyMode : 'local';
       const created = await api.post<ManagedKey>('/kms/keys', {
         name: newName,
         algorithm: newAlg,
         backend_id: newBackend,
-        key_mode: newKeyMode,
+        key_mode: effectiveMode,
         initial_state: newInitialState,
-        key_policy: newKeyPolicy.trim() || undefined,
+        key_policy: effectiveMode !== 'local' && newKeyPolicy.trim() ? newKeyPolicy.trim() : undefined,
         description: newDesc,
       });
       setNewName('');
@@ -457,18 +498,7 @@ export const KmsPage: React.FC = () => {
               <input type="text" required value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="prod-pqc-signing-key" className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-sm text-white" />
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-400 mb-1.5">Algorithm</label>
-              <select value={newAlg} onChange={(e) => setNewAlg(e.target.value)} className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-sm text-white">
-                <optgroup label="Post-Quantum (NIST FIPS 203 / 204)">
-                  {algorithms.filter((a) => a.is_pqc).map((a) => <option key={a.name} value={a.name}>{a.name} — {a.standard}</option>)}
-                </optgroup>
-                <optgroup label="Classical">
-                  {algorithms.filter((a) => !a.is_pqc).map((a) => <option key={a.name} value={a.name}>{a.name} — {a.standard}</option>)}
-                </optgroup>
-              </select>
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-400 mb-1.5">Storage Backend</label>
+              <label className="block text-xs font-medium text-slate-400 mb-1.5">Target Backend</label>
               <select
                 value={newBackend}
                 onChange={(e) => {
@@ -488,13 +518,41 @@ export const KmsPage: React.FC = () => {
               </select>
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-400 mb-1.5">Provisioning Mode</label>
-              <select value={newKeyMode} onChange={(e) => setNewKeyMode(e.target.value as 'local' | 'cloud-native' | 'cloud-byok')} className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-sm text-white">
-                <option value="local">Local (CryptKeeper / KEK-Wrapped)</option>
-                <option value="cloud-native">Cloud-Native CMK (AWS KMS / Azure KV)</option>
-                <option value="cloud-byok">Cloud BYOK (CryptKeeper Material + Kill-Switch)</option>
+              <label className="block text-xs font-medium text-slate-400 mb-1.5">Algorithm</label>
+              <select value={newAlg} onChange={(e) => setNewAlg(e.target.value)} className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-sm text-white">
+                {availableAlgorithms.some((a) => a.is_pqc) && (
+                  <optgroup label="Post-Quantum (NIST FIPS 203 / 204)">
+                    {availableAlgorithms.filter((a) => a.is_pqc).map((a) => <option key={a.name} value={a.name}>{a.name} — {a.standard}</option>)}
+                  </optgroup>
+                )}
+                <optgroup label={isCloudCMKMode ? 'Cloud CMK Supported Algorithms' : 'Classical'}>
+                  {availableAlgorithms.filter((a) => !a.is_pqc).map((a) => <option key={a.name} value={a.name}>{a.name} — {a.standard}</option>)}
+                </optgroup>
               </select>
             </div>
+
+            {isCloudProvisionableBackend && (
+              <div>
+                <label className="block text-xs font-medium text-slate-400 mb-1.5">Key Custody / Provisioning Mode</label>
+                <select
+                  value={newKeyMode}
+                  onChange={(e) => {
+                    const m = e.target.value as 'local' | 'cloud-native' | 'cloud-byok';
+                    setNewKeyMode(m);
+                    if (m === 'cloud-byok') setNewAlg('AES-256-GCM');
+                    else if (m === 'cloud-native') setNewAlg(selectedBackendObj?.type === 'aws-kms' ? 'AES-256-GCM' : 'RSA-2048');
+                  }}
+                  className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-sm text-white"
+                >
+                  <option value="cloud-native">Cloud-Native CMK (Generated in Cloud, ARN/URL returned)</option>
+                  {selectedBackendObj?.type === 'aws-kms' && (
+                    <option value="cloud-byok">Cloud BYOK (Generated in CryptKeeper, Imported + Kill-Switch)</option>
+                  )}
+                  <option value="local">Local Key (Wrapped by Cloud KEK, stored in Postgres)</option>
+                </select>
+              </div>
+            )}
+
             <div>
               <label className="block text-xs font-medium text-slate-400 mb-1.5">Initial Lifecycle State</label>
               <select value={newInitialState} onChange={(e) => setNewInitialState(e.target.value as 'Active' | 'Pre-Active')} className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-sm text-white">
@@ -502,16 +560,29 @@ export const KmsPage: React.FC = () => {
                 <option value="Pre-Active">Pre-Active (Created disabled)</option>
               </select>
             </div>
-            <div>
+
+            <div className={isCloudProvisionableBackend ? '' : 'md:col-span-2'}>
               <label className="block text-xs font-medium text-slate-400 mb-1.5">Description</label>
               <input type="text" value={newDesc} onChange={(e) => setNewDesc(e.target.value)} placeholder="e.g. S3 prod-analytics bucket CMK" className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-sm text-white" />
             </div>
-            {newKeyMode !== 'local' && (
+
+            {isCloudCMKMode && selectedBackendObj?.type === 'aws-kms' && (
               <div className="md:col-span-3">
                 <label className="block text-xs font-medium text-slate-400 mb-1.5">Optional Cloud Key Policy JSON (AWS KMS)</label>
                 <textarea rows={2} value={newKeyPolicy} onChange={(e) => setNewKeyPolicy(e.target.value)} placeholder='Optional override for backend default_key_policy (e.g. S3 bucket policy grant)' className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-xs font-mono text-white" />
               </div>
             )}
+
+            <div className="md:col-span-3 px-3.5 py-2.5 rounded-xl bg-slate-950/70 border border-slate-800 text-xs text-slate-300 flex items-start gap-2">
+              <Database className="w-4 h-4 text-indigo-400 shrink-0 mt-0.5" />
+              <div>
+                <span className="font-semibold text-white">Where this key lives: </span>
+                {custodySummary}
+                {!backends.some((b) => ['aws-kms', 'azure-kms', 'azure-hsm'].includes(b.type)) && (
+                  <span className="text-slate-400"> To provision AWS KMS or Azure Key Vault CMKs, add a cloud backend under <strong>Storage Backends</strong> first.</span>
+                )}
+              </div>
+            </div>
             <div className="md:col-span-3 flex justify-end gap-2">
               <button type="button" onClick={() => setShowCreate(false)} className="px-4 py-2 rounded-lg bg-slate-800 text-slate-300 text-sm hover:bg-slate-700">Cancel</button>
               <button type="submit" className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-medium">Generate Key</button>
