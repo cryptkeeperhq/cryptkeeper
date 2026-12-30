@@ -1,134 +1,145 @@
 # CryptKeeper
 
-**CryptKeeper** is a modern, open-source **Post-Quantum Secrets Vault, Key Management as a Service (KMaaS), OASIS KMIP 1.4/2.1 Server, and Intermediate PKI** — built from first principles in Go and React/TypeScript with an encrypted, hash-chained Write-Ahead Log (WAL).
+**CryptKeeper** is an open-source **Enterprise Key Management (KMaaS), Post-Quantum Cryptography, Multi-Cloud CMK, OASIS KMIP & PKCS#11, Offline-Root PKI, and Secrets Vault** platform — backed by a cluster-wide, tamper-evident **Encrypted Hash-Chained WAL**.
 
-> **Status:** Active v2 development — designed for both Kubernetes cloud-native deployments and open-source self-hosting.
+Designed for regulated enterprises and Kubernetes-native teams that need a single cryptographic control plane across on-prem HSMs, AWS KMS, Azure Key Vault, KMIP appliances, PKCS#11 workloads, and application secrets — without vendor lock-in.
 
 ---
 
 ## Core Capabilities
 
-### 1. Post-Quantum KMaaS (`internal/kms`)
-- **Post-Quantum (NIST FIPS 203 & 204):** `ML-KEM-768`, `ML-KEM-1024`, Hybrid `X25519-ML-KEM-768`, `ML-DSA-65`, `ML-DSA-87`.
+### 1. Unified Post-Quantum & Classical KMaaS (`internal/kms`)
+- **Post-Quantum (NIST FIPS 203 & 204):** `ML-KEM-768`, `ML-KEM-1024`, Hybrid **X-Wing** (`X25519-ML-KEM-768`), `ML-DSA-65`, `ML-DSA-87`.
 - **Classical:** `AES-256-GCM`, `ChaCha20-Poly1305`, `HMAC-SHA256`, `Ed25519`, `ECDSA-P256/P384`, `RSA-2048/4096`.
-- Full NIST/KMIP key lifecycle (`Pre-Active → Active → Deactivated → Compromised → Destroyed`), versioned rotation (`ck:v1:...`), BYOK import, and Cloud EKM / HYOK (`/api/ekm/v1/keys/{id}/wrap|unwrap`).
+- Full NIST/KMIP key lifecycle (`Pre-Active → Active → Deactivated → Compromised → Destroyed`), versioned rotation (`ck:v1:...`), scheduled auto-rotation, dual-control Quorum approvals for destruction, and Cloud EKM / HYOK (`/api/ekm/v1/keys/{id}/wrap|unwrap`).
 
-### 2. Pluggable Key Storage Backends (`internal/kms/backends`)
-Select where key material lives or which HSM / Cloud KMS wraps your Key Encryption Keys (KEKs) — per key or per tenant:
-- **Local:** `postgres` (default, envelope-encrypted + WAL) and `memory` (zero-disk ephemeral RAM).
-- **HSM:** `softhsm` / PKCS#11 (SoftHSM2, Thales Luna, YubiHSM, AWS CloudHSM) and `azure-hsm` (Azure Managed HSM).
-- **Cloud KMS:** `aws-kms`, `azure-kms` (Azure Key Vault), and `gcp-kms` (Google Cloud KMS).
-- HSM & Cloud KMS backends wrap KEKs so hardware/cloud roots of trust protect even **Post-Quantum** keys.
+### 2. Multi-Cloud CMK Orchestration & BYOK Kill-Switch (`internal/kms/backends`)
+Provision and govern Customer-Managed Keys (CMKs) across clouds and HSMs from one API, UI, and KMIP interface:
+- **Cloud-Native CMK Provisioning:** Create real CMKs in **AWS KMS** or **Azure Key Vault / Managed HSM** and return the live ARN or Key Vault URL (including over KMIP `x-ExternalKeyURI`) for S3 bucket policies, Azure Blob encryption, and cloud workloads — with Encrypt/Decrypt, rotation, disable, and scheduled deletion unified under CryptKeeper's lifecycle.
+- **BYOK (Bring Your Own Key) & Kill-Switch:** Generate key material inside CryptKeeper, wrap and import it into AWS KMS / Azure Key Vault, and remotely purge cloud key material on demand while retaining the master copy.
+- **Pluggable Storage Backends:** `postgres` (default, envelope-encrypted + WAL), `memory` (ephemeral RAM), `softhsm` / PKCS#11 (SoftHSM2, Thales Luna, YubiHSM, AWS CloudHSM), `aws-kms`, `azure-kms`, `azure-hsm`, and `gcp-kms`.
 
-### 3. OASIS KMIP 1.4 / 2.1 Server (`internal/kmip`)
-- Native **TTLV binary protocol over TLS/mTLS** on port `5696` (strict mTLS verified dynamically against active PKI Sub-CAs + revocation lists).
-- Broad operation coverage backed directly by the unified KMaaS key ring: `DiscoverVersions`, `Query`, `Create`, `CreateKeyPair`, `Register`, `Rekey`, `Locate`, `Get`, `GetAttributes`, `Activate`, `Revoke`, `Destroy`, `Encrypt`, `Decrypt`, `Sign`, `SignatureVerify`, and `MAC`.
-- **Conformance & PQC Extension Note:** Full OASIS KMIP 2.1 profile conformance and third-party interop testing (e.g., PyKMIP) are in progress. Because OASIS KMIP 2.1 predates NIST FIPS 203/204, Post-Quantum (`ML-KEM`, `ML-DSA`) operations over KMIP are implemented as **CryptKeeper vendor extensions**, not standard OASIS KMIP 2.1 registrations.
+### 3. OASIS KMIP 1.2–2.1 mTLS Server & Native PKCS#11 Adapter (`internal/kmip`)
+- Native **TTLV binary protocol over strict mTLS** on port `5696`, dynamically verifying client certificates against active PKI Sub-CAs and live RFC 5280 CRLs.
+- **Zero-Restart Dynamic TLS (`kmip.tls_mode`):** Automatically hot-swaps KMIP server certificates whenever a Corporate/PKI Sub-CA is activated, disabled, or rotated across all HA replicas, with 30-day short-lived certs and automatic renewal (`tls_mode: static` also supported for `cert-manager`/mounted secrets).
+- Full operation coverage: `DiscoverVersions`, `Query`, `Create`, `CreateKeyPair`, `Register`, `Rekey`, `Locate`, `Get` (X.509 SPKI public keys), `GetAttributes`, `Activate`, `Revoke`, `Destroy`, `Encrypt`, `Decrypt`, `Sign`, `SignatureVerify`, and `MAC` — honoring explicit `CryptographicParameters` (PKCS1v15, PSS, OAEP, raw GCM IV/AAD/tag, CBC-PAD, `DigestedData`).
+- **Verified Interoperability:** Tested live against our 12-test independent **PyKMIP OASIS Conformance Suite** (`cryptkeeperhq/kmip-examples`) and pure-Rust **PKCS#11 v2.40 adapter** (`cryptkeeperhq/pkcs11-cryptkeeper`) with `pkcs11-tool` and standalone OpenSSL.
+- **PQC Extension Note:** Because OASIS KMIP 2.1 predates NIST FIPS 203/204, Post-Quantum (`ML-KEM`, `ML-DSA`) operations over KMIP are exposed as documented CryptKeeper vendor extensions.
 
-### 4. Offline-Root PKI & Subordinate CAs (`internal/pki`)
-- Keep your **Root CA offline externally**; CryptKeeper stores signed **Intermediate CAs** via:
-  - **CSR Workflow:** Generate keypair inside CryptKeeper → export PKCS#10 CSR → sign externally → upload & activate.
+### 4. Offline-Root Intermediate PKI & ACME v2 (`internal/pki`)
+- Keep your **Root CA air-gapped externally**; CryptKeeper operates as your issuing Intermediate CA via:
+  - **Offline-Root CSR Workflow:** Generate Sub-CA keypair inside CryptKeeper → export PKCS#10 CSR → sign with corporate offline Root CA → upload & activate.
   - **Import Workflow:** Import an externally signed Intermediate CA cert + key + chain.
-  - **Quick Dev Sub-CA:** One-click local dev Sub-CA.
-- Purpose-built issuance profiles (`kmip-client`, `mtls-access`, `tls-server`, `code-signing`, `custom`), **NIST FIPS 204 ML-DSA-65 Hybrid X.509 certificates**, CSR signing, revocation, live **RFC 5280 X.509 v2 CRLs**, and a built-in **RFC 8555 ACME v2** auto-enrollment server (`/acme/directory`).
+  - **Quick Dev Sub-CA:** One-click local dev authority.
+- Full Sub-CA lifecycle management (**Activate**, **Disable/Enable**, **Delete**), issuance profiles (`kmip-client`, `mtls-access`, `tls-server`, `code-signing`, `custom`), **NIST FIPS 204 ML-DSA-65 Hybrid X.509 certificates**, live **RFC 5280 CRLs**, and built-in **RFC 8555 ACME v2** auto-enrollment (`/api/acme/directory`).
 
-### 5. Opt-In Transform Engine (`internal/transform`)
-- Layered directly on top of your KMS keys:
-  - **FPE (NIST SP 800-38G FF1 default + per-record tweak + PCI-DSS BIN/Last-4 preservation):** Format-preserving encryption for credit cards, SSNs, numeric & alphanumeric IDs.
-  - **Blind Indexing (`blind-index`):** Keyed HMAC-SHA256 deterministic pseudonyms (`idx_...`) for exact-match DB queries on encrypted columns.
-  - **Convergent & Expiring Tokenization:** Reversible `tok_...` opaque tokens with optional deterministic deduplication and TTL expiration.
-  - **Masking, Batch/JSON Field Transform & LLM PII Guard:** Redact SSNs, cards, emails, and phones from free-text LLM prompts and re-hydrate responses via KMS.
+### 5. Secrets Vault, External Sync & Transform Engine v2 (`internal/transform`, `internal/sync`)
+- **Versioned KV Secrets Vault:** Envelope-encrypted namespaces with enterprise metadata tags, version history, and event-driven **External Secrets Sync** (HashiCorp Vault, AWS SSM, Azure Key Vault, Webhooks) with leader-only retry reconciliation.
+- **Transform Engine v2:**
+  - **NIST SP 800-38G FF1 FPE** (per-record tweak + PCI-DSS BIN/Last-4 preservation) for credit cards, SSNs, numeric, and alphanumeric IDs.
+  - **Blind Indexing (`blind-index`):** Keyed HMAC-SHA256 deterministic pseudonyms (`idx_...`) for exact-match queries on encrypted columns.
+  - **Convergent & Expiring Tokenization:** Reversible `tok_...` opaque tokens with optional deduplication and TTL.
+  - **Masking, Batch/JSON Field Transform & LLM PII Guard:** Redact PII from LLM prompts and re-hydrate responses via KMS.
 
-### 6. Secrets Vault & Event-Driven External Sync (`internal/sync`)
-- Versioned KV namespaces with envelope encryption.
-- Per-namespace **External Secrets Sync** (HashiCorp Vault KV v2/v1, AWS SSM, Azure Key Vault, HTTP Webhooks) triggered immediately on secret **create, update, rotate, and delete**, plus a leader-only 5-minute retry reconciliation loop.
-
-### 7. Encrypted WAL, Granular RBAC, OIDC/SSO, Quorum, Shamir Seal & Kubernetes HA
-- **Encrypted WAL (`internal/wal`):** Append-only segmented log with CRC32-Castagnoli checksums, AES-256-GCM encryption bound to `LSN || PrevHash` AAD, SHA-256 hash chaining, `fsync` durability, and `/api/wal/verify`.
-- **Granular Resource-Scoped RBAC & OIDC/SSO (`internal/models/rbac.go`, `internal/handlers/oidc.go`):** Scope users, `ck_tok_...` API tokens, and mTLS certs to specific secret namespace globs, KMS key prefixes, and actions; map Entra ID / Okta / Google / K8s OIDC groups directly to scoped bindings.
-- **Pure-Go M-of-N Shamir Unseal, Auto-Unseal, Auto-Rotation & Dual-Control Quorum:** GF(256) Shamir barrier sharing, KMS/HSM auto-unseal, leader-only scheduled key rotation with Slack/Webhook alerts, and 2-person Quorum Approvals for destructive operations.
-- **Kubernetes Native (`charts/cryptkeeper`, `cmd/agent`):** Production HA Helm Chart (Postgres StatefulSet, PodDisruptionBudget, Traefik Ingress, `/healthz` + `/readyz`) plus a zero-dependency **Sidecar / initContainer Agent** (`cryptkeeper-agent`) for syncing secrets and auto-enrolling ACME v2 PQC Hybrid TLS certs into pods.
+### 6. Tamper-Evident Encrypted WAL, Governance & Enterprise Integrations
+- **Cluster-Wide Encrypted Hash-Chained WAL (`internal/wal`):** PostgreSQL advisory-lock-serialized global ledger where every mutation is CRC32-Castagnoli checksummed, AES-256-GCM encrypted (AAD bound to `LSN || PrevHash`), and SHA-256 hash-chained across all HA replicas, verifiable via `POST /api/wal/verify` or `cryptkeeper-cli wal verify`.
+- **CMDB Inventory & CycloneDX 1.6 CBOM:** Normalized cryptographic asset inventory (`/api/inventory/v1/assets`) and **CycloneDX 1.6 CBOM** (`/api/inventory/v1/cbom`) with arbitrary enterprise metadata tags (`app`, `owner`, `env`, `cost_center`, `asset_id`) on keys, certificates, and secret namespaces.
+- **SIEM & Signed Event Webhooks (`internal/siem`, `internal/webhooks`):** Real-time HMAC-SHA256 signed webhooks on key/cert/secret events plus OCSF, CEF, and JSON audit streaming/export.
+- **OIDC/SSO, Granular RBAC, Quorum & Shamir Seal:** Entra ID / Okta / Google / K8s OIDC with group-to-role mapping, resource-scoped RBAC (users, `ck_...` Service Tokens, mTLS certs), 2-person Quorum approvals, and M-of-N Shamir seal/unseal.
 
 ---
 
-## Quick Start (Local Development)
+## Ecosystem Repositories
 
-### Prerequisites
-- **Go 1.25+**
-- **Node.js 20+**
-- **PostgreSQL 16+** (via Docker/Rancher Desktop or Homebrew)
+| Repository | Purpose |
+|---|---|
+| [`cryptkeeperhq/cryptkeeper`](https://github.com/cryptkeeperhq/cryptkeeper) | Core server (HTTPS REST, KMIP `:5696`, gRPC), Web Console, CLI (`cryptkeeper-cli`), K8s Sidecar Agent, and Production Helm Chart. |
+| [`cryptkeeperhq/pkcs11-cryptkeeper`](https://github.com/cryptkeeperhq/pkcs11-cryptkeeper) | Pure-Rust PKCS#11 v2.40 shared library (`libckpkcs11`) translating Cryptoki calls to CryptKeeper KMIP over mTLS (zero OpenSSL linkage) for NGINX, OpenSSL, Java `keytool`, and `pkcs11-tool`. |
+| [`cryptkeeperhq/kmip-examples`](https://github.com/cryptkeeperhq/kmip-examples) | Go & Python KMIP client examples plus the 12-test independent **PyKMIP OASIS Conformance Suite**. |
+| [`cryptkeeperhq/go-pkcs11-sample`](https://github.com/cryptkeeperhq/go-pkcs11-sample) | Go `miekg/pkcs11` sample application exercising `libckpkcs11` against CryptKeeper. |
 
-### 1. Start PostgreSQL
+---
+
+## Quick Start
+
+### 1. Start Dependencies & Server (Local Dev)
 ```bash
+# Start PostgreSQL
 docker compose up -d
-```
-*(Or via Homebrew: `brew install postgresql@17 && brew services start postgresql@17` and create role `postgres` with password `mysecretpassword` and database `cryptkeeper`.)*
 
-### 2. Generate Local Dev TLS Certificates
-```bash
+# Generate local dev TLS certificates
 cd scripts && ./generate_certificates.sh && cd ..
-```
 
-### 3. Run the CryptKeeper Server
-`master.key` is auto-generated on first boot (gitignored).
-```bash
+# Run CryptKeeper server (auto-generates master.key in dev mode)
 go run ./cmd/cryptkeeper
 ```
 Services started:
 - **HTTPS REST API:** `https://localhost:8000` (`/healthz`, `/readyz`, `/metrics`, `/api/*`)
-- **OASIS KMIP 1.4/2.1 Server (TLS/mTLS):** `localhost:5696`
+- **OASIS KMIP Server (mTLS):** `localhost:5696`
 - **gRPC Server:** `localhost:50051`
 
-### 4. Run the Modern Console UI
+### 2. Run the Web Console
 ```bash
 cd cryptkeeper-ui
-npm install
-npm run dev
+npm install && npm run dev
 ```
-Open **http://localhost:3000** (includes context-aware **Learn & Guide** right sidebar and bottom **CLI Drawer**).
+Open **http://localhost:3000** (Dark & Light themes, `Cmd+K` command palette, contextual Guide sidebar, and built-in CLI Drawer).
 
-### 5. Use the CLI
+### 3. Use `cryptkeeper-cli`
 ```bash
 go build -o cryptkeeper-cli ./cmd/cli
 
-# Authenticate
-./cryptkeeper-cli auth login -u admin -p <password>
+# Browser sign-in (works with SSO/OIDC & local accounts; saves 0600 credentials in ~/.cryptkeeper/credentials.json)
+./cryptkeeper-cli auth login --url http://cryptkeeper.local
 
-# Post-Quantum KMS
-./cryptkeeper-cli kms create --name prod-pqc --alg ML-KEM-768 --backend postgres
+# Headless / CI-CD sign-in with a Machine Service Token (created in Access & RBAC -> Service Tokens)
+./cryptkeeper-cli auth login --url http://cryptkeeper.local --token ck_...
+
+# Post-Quantum & Cloud CMK keys
+./cryptkeeper-cli kms create --name prod-pqc --alg ML-KEM-768
 ./cryptkeeper-cli kms list
 ./cryptkeeper-cli kms backends
 
 # Versioned KV Secrets
-./cryptkeeper-cli kv mkns /projects/payments
-./cryptkeeper-cli kv put /projects/payments DB_URL "postgres://..."
-./cryptkeeper-cli kv get /projects/payments DB_URL
+./cryptkeeper-cli secrets namespace create /projects/payments
+./cryptkeeper-cli secrets put /projects/payments db_pass "s3cr3t"
+./cryptkeeper-cli secrets get /projects/payments db_pass --raw
 
-# PKI, KMIP, Cluster & WAL
-./cryptkeeper-cli pki intermediates
-./cryptkeeper-cli kmip status
-./cryptkeeper-cli cluster status
+# PKI, WAL Integrity, CBOM & Cluster HA
+./cryptkeeper-cli pki intermediates list
+./cryptkeeper-cli pki certs issue --subca <id> --cn app-01 --profile kmip-client --out-dir ./certs
 ./cryptkeeper-cli wal verify
+./cryptkeeper-cli inventory cbom -o json
+./cryptkeeper-cli cluster status
 ```
 
 ---
 
-## Kubernetes Deployment (Helm & Sidecar Agent)
+## Kubernetes HA Deployment (Helm & Sidecar Agent)
 
 ```bash
-# Lint & install on Rancher Desktop / any Kubernetes cluster
-helm lint charts/cryptkeeper
-helm upgrade --install cryptkeeper charts/cryptkeeper --namespace cryptkeeper --create-namespace
+# Lint templates (validates dev & production security guardrails)
+make helm-lint
 
-# Run the lightweight sidecar / initContainer agent to inject secrets & ACME PQC certs
+# Deploy HA cluster into the cryptkeeper namespace with a shared master.key Secret
+kubectl create secret generic cryptkeeper-master-key \
+  --from-file=master.key=./master.key -n cryptkeeper
+
+helm upgrade --install cryptkeeper ./charts/cryptkeeper \
+  --namespace cryptkeeper --create-namespace \
+  --set existingMasterKeySecret=cryptkeeper-master-key
+
+# Optional: Kubernetes Sidecar / initContainer Agent for secrets & ACME PQC cert injection
 go build -o cryptkeeper-agent ./cmd/agent
 ./cryptkeeper-agent --once \
-  --addr https://localhost:8000 \
-  --token ck_tok_... \
-  --namespaces /projects/foo \
+  --addr https://cryptkeeper.cryptkeeper.svc:8000 \
+  --token ck_... \
+  --namespaces /projects/app \
   --acme-domains app.default.svc.cluster.local \
   --pqc-hybrid=true
 ```
+
+> **Production Guardrails:** When `env=production`, both Helm and the Go server refuse to start with default JWT/Postgres credentials, without a shared `master.key` when `replicaCount > 1`, or with a throwaway bootstrap KMIP cert when `kmip.tls_mode=auto-pki`.
 
 ---
 
@@ -137,25 +148,26 @@ go build -o cryptkeeper-agent ./cmd/agent
 ```text
 charts/cryptkeeper/   Production HA Helm Chart (Deployment, PDB, Postgres, UI, Ingress)
 cmd/
-  cryptkeeper/        Main server (HTTPS REST, ACME v2, KMIP :5696, gRPC :50051)
-  cli/                CryptKeeper CLI (auth, kms, kv, pki, kmip, cluster, wal)
-  agent/              Lightweight Kubernetes Secrets & ACME/PKI Sidecar Agent
-config/               YAML + environment configuration loader
-cryptkeeper-ui/       Vite + React 18 + TypeScript + Tailwind CSS console
+  cryptkeeper/        Main server (HTTPS REST :8000, ACME v2, KMIP :5696, gRPC :50051)
+  cli/                cryptkeeper-cli (browser SSO auth, kms, secrets, pki, transform, wal, inventory)
+  agent/              Kubernetes Secrets & ACME/PKI Sidecar Agent
+config/               YAML + environment configuration loader & production validator
+cryptkeeper-ui/       Web Console UI
 internal/
   cluster/            Pluggable HA Coordinator (Postgres leases + LISTEN/NOTIFY)
   crypt/              Barrier & Tink envelope encryption
   db/                 PostgreSQL schema & queries
-  fpe/                NIST FF3-1 FPE primitives
-  handlers/           REST API, RBAC middleware, K8s probes
-  kmip/               OASIS KMIP 1.4/2.1 TTLV codec & TLS/mTLS server
-  kms/                Unified KMaaS + PQC engine & pluggable Storage Backends
-  models/             Domain models (KMS, PKI, Transform, Sync, RBAC, Tenants)
-  pki/                Offline-Root Intermediate CA, leaf issuance & signed CRLs
-  sync/               Event-driven External Secrets Sync manager & worker
-  transform/          Transform Engine (FPE, Masking, Tokenization)
-  wal/                CRC32 + AEAD + SHA-256 hash-chained Write-Ahead Log
-scripts/              Local dev TLS cert generator & Postgres init.sql
+  handlers/           REST API, RBAC, OIDC, CMDB/CBOM, dynamic KMIP TLS, K8s probes
+  kmip/               OASIS KMIP 1.2–2.1 TTLV codec & mTLS server
+  kms/                Unified KMaaS + PQC engine, Cloud CMK/BYOK & pluggable Storage Backends
+  models/             Domain models (KMS, PKI, Transform, Sync, RBAC, Tenants, Webhooks)
+  pki/                Offline-Root Intermediate CA, leaf issuance, ACME v2 & signed CRLs
+  siem/               OCSF / CEF / JSON SIEM exporter & async forwarder
+  sync/               Event-driven External Secrets Sync manager
+  transform/          Transform Engine v2 (NIST FF1 FPE, Blind Index, Masking, Tokenization, PII Guard)
+  wal/                Cluster-wide Postgres + node-local CRC32/AEAD/SHA-256 Encrypted WAL
+  webhooks/           HMAC-SHA256 signed event webhook dispatcher
+Makefile              Canonical test, build, Docker, Helm, and K8s deployment targets
 ```
 
 ## License
