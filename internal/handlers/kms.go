@@ -401,6 +401,9 @@ func (h *Handler) KMSSign(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) KMSVerify(w http.ResponseWriter, r *http.Request) {
 	id := mux.Vars(r)["id"]
+	if !h.checkKMSKeyAccess(w, r, id, "verify") {
+		return
+	}
 	var body struct {
 		Message      string `json:"message"`
 		SignatureB64 string `json:"signature_b64"`

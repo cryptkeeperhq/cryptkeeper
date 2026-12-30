@@ -342,15 +342,20 @@ func (w *WAL) Append(op, resource, actor string, payload map[string]interface{})
 	w.lastLSN = lsn
 	w.lastHash = recHash
 	w.lastEntryAt = &now
-	w.pushRecentLocked(EntrySummary{
+	summary := EntrySummary{
 		LSN:       lsn,
 		Timestamp: now,
 		Op:        op,
 		Resource:  resource,
 		Actor:     actor,
 		Hash:      hex.EncodeToString(recHash[:8]),
-	})
+	}
+	w.pushRecentLocked(summary)
 	w.emitAnchorLocked(lsn, hex.EncodeToString(recHash[:]), now)
+	cb := w.onAppend
+	if cb != nil {
+		go cb(summary)
+	}
 
 	return lsn, nil
 }

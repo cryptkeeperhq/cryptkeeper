@@ -78,19 +78,32 @@ func init() {
 		},
 	})
 
-	trCmd.AddCommand(&cobra.Command{
+	var redactKeyID string
+	var redactTTL int
+	redactCmd := &cobra.Command{
 		Use:   "redact <text>",
 		Short: "Redact PII (SSN, credit cards, emails, phones) from text for LLM prompts",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			raw, err := doAPI("POST", "/transform/redact", map[string]string{"text": args[0]})
+			body := map[string]interface{}{
+				"key_id": redactKeyID,
+				"text":   args[0],
+			}
+			if redactTTL > 0 {
+				body["ttl_seconds"] = redactTTL
+			}
+			raw, err := doAPI("POST", "/transform/redact", body)
 			if err != nil {
 				return err
 			}
 			printPrettyJSON(raw)
 			return nil
 		},
-	})
+	}
+	redactCmd.Flags().StringVar(&redactKeyID, "key", "", "KMS key ID or name used to protect reversible PII tokens")
+	redactCmd.Flags().IntVar(&redactTTL, "ttl", 0, "Optional token TTL in seconds")
+	_ = redactCmd.MarkFlagRequired("key")
+	trCmd.AddCommand(redactCmd)
 
 	rootCmd.AddCommand(trCmd)
 }

@@ -16,12 +16,12 @@ helm upgrade --install cryptkeeper ./charts/cryptkeeper \
   --namespace cryptkeeper --create-namespace \
   --set env=production \
   --set replicaCount=2 \
-  --set server.jwtKey="$(openssl rand -base64 48)" \
+  --set zeroDiskKey=true \
+  --set jwtKey="$(openssl rand -base64 48)" \
   --set postgres.password="$(openssl rand -base64 32)" \
-  --set extraEnv.CRYPTKEEPER_ZERO_DISK_KEY=true \
-  --set extraEnv.WAL_FAIL_CLOSED=true \
-  --set extraEnv.KMIP_TLS_MODE=auto-pki \
-  --set extraEnv.KMIP_SERVER_SANS="kmip.corp.internal,cryptkeeper.cryptkeeper.svc"
+  --set wal.failClosed=true \
+  --set kmip.tlsMode=auto-pki \
+  --set kmip.serverSans="kmip.corp.internal,cryptkeeper.cryptkeeper.svc"
 ```
 
 ### Option B: Shared `master.key` Kubernetes Secret
@@ -35,7 +35,7 @@ helm upgrade --install cryptkeeper ./charts/cryptkeeper \
   --set env=production \
   --set replicaCount=2 \
   --set existingMasterKeySecret=cryptkeeper-master-key \
-  --set server.jwtKey="$(openssl rand -base64 48)" \
+  --set jwtKey="$(openssl rand -base64 48)" \
   --set postgres.password="$(openssl rand -base64 32)"
 ```
 

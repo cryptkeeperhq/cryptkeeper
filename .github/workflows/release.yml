@@ -44,11 +44,15 @@ jobs:
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
 
+      - name: Generate CycloneDX SBOM (source)
+        run: |
+          mkdir -p dist
+          syft dir:. -o cyclonedx-json=dist/cryptkeeper-sbom.cdx.json
+
       - name: Cross-compile server, CLI & agent binaries
         env:
           VERSION: ${{ steps.meta.outputs.version }}
         run: |
-          mkdir -p dist
           for target in "linux/amd64" "linux/arm64" "darwin/amd64" "darwin/arm64" "windows/amd64"; do
             GOOS="${target%/*}"
             GOARCH="${target#*/}"
@@ -65,9 +69,8 @@ jobs:
             done
           done
 
-      - name: Generate CycloneDX SBOM & SHA-256 checksums
+      - name: Generate SHA-256 checksums
         run: |
-          syft dir:. -o cyclonedx-json=dist/cryptkeeper-sbom.cdx.json
           (cd dist && sha256sum * > checksums.txt)
 
       - name: Sign checksums & SBOM with Cosign (keyless OIDC)
@@ -116,14 +119,19 @@ jobs:
       - name: Install Cosign
         uses: sigstore/cosign-installer@v3
 
+      - name: Lowercase repository owner
+        id: owner
+        run: echo "value=$(echo '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
+
       - name: Extract image metadata
         id: meta
         uses: docker/metadata-action@v5
         with:
-          images: ${{ env.REGISTRY }}/${{ github.repository_owner }}/${{ matrix.name }}
+          images: ${{ env.REGISTRY }}/${{ steps.owner.outputs.value }}/${{ matrix.name }}
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=${{ github.event.inputs.tag }},enable=${{ github.event_name == 'workflow_dispatch' }}
             type=raw,value=latest
 
       - name: Build and push multi-arch image
@@ -142,7 +150,7 @@ jobs:
       - name: Sign container image digest with Cosign
         run: |
           cosign sign --yes \
-            "${{ env.REGISTRY }}/${{ github.repository_owner }}/${{ matrix.name }}@${{ steps.push.outputs.digest }}"
+            "${{ env.REGISTRY }}/${{ steps.owner.outputs.value }}/${{ matrix.name }}@${{ steps.push.outputs.digest }}"
 
   release-helm-oci:
     name: Publish OCI Helm Chart to GHCR
@@ -161,6 +169,7 @@ jobs:
         run: |
           TAG="${{ github.event.inputs.tag || github.ref_name }}"
           VER="${TAG#v}"
+          OWNER="$(echo '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')"
           helm lint ./charts/cryptkeeper
           helm package ./charts/cryptkeeper --version "$VER" --app-version "$VER" -d /tmp/charts
-          helm push "/tmp/charts/cryptkeeper-${VER}.tgz" "oci://ghcr.io/${{ github.repository_owner }}/charts"
+          helm push "/tmp/charts/cryptkeeper-${VER}.tgz" "oci://ghcr.io/${OWNER}/charts"

@@ -263,11 +263,14 @@ func (s *Service) IsSealed() bool {
 // Seal zeroes the in-memory barrier key and blocks all cryptographic operations until Unseal().
 func (s *Service) Seal() {
 	s.barrierMu.Lock()
-	defer s.barrierMu.Unlock()
 	for i := range s.barrierKey {
 		s.barrierKey[i] = 0
 	}
 	s.sealed = true
+	s.barrierMu.Unlock()
+	if s.registry != nil {
+		s.registry.Seal()
+	}
 }
 
 // Unseal restores the 32-byte barrier key in memory and re-enables cryptographic operations.
@@ -276,12 +279,15 @@ func (s *Service) Unseal(newBarrierKey []byte) error {
 		return fmt.Errorf("kms: barrier key must be 32 bytes, got %d", len(newBarrierKey))
 	}
 	s.barrierMu.Lock()
-	defer s.barrierMu.Unlock()
 	if len(s.barrierKey) != 32 {
 		s.barrierKey = make([]byte, 32)
 	}
 	copy(s.barrierKey, newBarrierKey)
 	s.sealed = false
+	s.barrierMu.Unlock()
+	if s.registry != nil {
+		return s.registry.UpdateBarrierKey(newBarrierKey)
+	}
 	return nil
 }
 
@@ -524,7 +530,11 @@ func (s *Service) CreateKey(req CreateKeyRequest) (*models.ManagedKey, error) {
 				return nil, err
 			}
 			// Keep encrypted backup protected by local barrier key for CryptKeeper custody/re-import
-			encMat, err = encryptAESGCM(s.barrierKey, byokMat, []byte(fmt.Sprintf("%s:v1", keyID)))
+			bk, bkErr := s.currentBarrierKey()
+			if bkErr != nil {
+				return nil, bkErr
+			}
+			encMat, err = encryptAESGCM(bk, byokMat, []byte(fmt.Sprintf("%s:v1", keyID)))
 			if err != nil {
 				return nil, err
 			}
@@ -710,6 +720,9 @@ func (s *Service) ImportKey(req CreateKeyRequest, rawMaterial, publicKey []byte)
 
 // RotateKey generates a fresh key version while retaining older versions for decryption/verification.
 func (s *Service) RotateKey(idOrName, actor string) (*models.ManagedKey, error) {
+	if s.IsSealed() {
+		return nil, ErrSealed
+	}
 	key, st, err := s.findKeyAndStore(idOrName)
 	if err != nil {
 		return nil, err
@@ -740,7 +753,11 @@ func (s *Service) RotateKey(idOrName, actor string) (*models.ManagedKey, error) 
 			if err != nil {
 				return nil, err
 			}
-			encMat, err = encryptAESGCM(s.barrierKey, byokMat, []byte(fmt.Sprintf("%s:v%d", key.ID, nextVer)))
+			bk, bkErr := s.currentBarrierKey()
+			if bkErr != nil {
+				return nil, bkErr
+			}
+			encMat, err = encryptAESGCM(bk, byokMat, []byte(fmt.Sprintf("%s:v%d", key.ID, nextVer)))
 			if err != nil {
 				return nil, err
 			}
@@ -959,6 +976,9 @@ func (s *Service) ExportRawMaterial(idOrName string) ([]byte, []byte, *models.Ma
 // Encrypt encrypts plaintext using the key's active current version.
 // Returns versioned ciphertext: "ck:v<N>:<base64>".
 func (s *Service) Encrypt(idOrName string, plaintext, aad []byte) (string, int, error) {
+	if s.IsSealed() {
+		return "", 0, ErrSealed
+	}
 	key, st, err := s.findKeyAndStore(idOrName)
 	if err != nil {
 		return "", 0, err
@@ -998,6 +1018,9 @@ func (s *Service) Encrypt(idOrName string, plaintext, aad []byte) (string, int, 
 
 // Decrypt decrypts a versioned ciphertext ("ck:v<N>:<base64>") or raw bytes with current version.
 func (s *Service) Decrypt(idOrName, ciphertext string, aad []byte) ([]byte, error) {
+	if s.IsSealed() {
+		return nil, ErrSealed
+	}
 	key, st, err := s.findKeyAndStore(idOrName)
 	if err != nil {
 		return nil, err
@@ -1049,6 +1072,9 @@ func (s *Service) Decrypt(idOrName, ciphertext string, aad []byte) ([]byte, erro
 
 // Encapsulate performs PQC/Hybrid KEM encapsulation, returning (ciphertext, sharedSecret, version).
 func (s *Service) Encapsulate(idOrName string) ([]byte, []byte, int, error) {
+	if s.IsSealed() {
+		return nil, nil, 0, ErrSealed
+	}
 	key, st, err := s.findKeyAndStore(idOrName)
 	if err != nil {
 		return nil, nil, 0, err

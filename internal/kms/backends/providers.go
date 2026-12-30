@@ -19,10 +19,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
-
-	"github.com/miekg/pkcs11"
 )
+
+var ErrSealed = errors.New("backends: barrier is sealed")
 
 func aesGCMWrap(key, plaintext, aad []byte) ([]byte, error) {
 	block, err := aes.NewCipher(key)
@@ -62,7 +63,9 @@ func aesGCMUnwrap(key, ciphertext, aad []byte) ([]byte, error) {
 
 type LocalProvider struct {
 	info       Info
+	mu         sync.RWMutex
 	barrierKey []byte
+	sealed     bool
 }
 
 func NewLocalProvider(info Info, barrierKey []byte) (*LocalProvider, error) {
@@ -76,101 +79,65 @@ func NewLocalProvider(info Info, barrierKey []byte) (*LocalProvider, error) {
 
 func (p *LocalProvider) Info() Info { return p.info }
 
-func (p *LocalProvider) HealthCheck(_ context.Context) error { return nil }
-
-func (p *LocalProvider) WrapKEK(_ context.Context, plaintext, aad []byte) ([]byte, error) {
-	return aesGCMWrap(p.barrierKey, plaintext, aad)
-}
-
-func (p *LocalProvider) UnwrapKEK(_ context.Context, ciphertext, aad []byte) ([]byte, error) {
-	return aesGCMUnwrap(p.barrierKey, ciphertext, aad)
-}
-
-func (p *LocalProvider) Close() error { return nil }
-
-// ============================================================================
-// 2. SoftHSM / PKCS#11 HSM Provider (SoftHSM2, Thales Luna, YubiHSM, CloudHSM)
-// ============================================================================
-
-type SoftHSMProvider struct {
-	info       Info
-	modulePath string
-	tokenLabel string
-	pin        string
-	keyLabel   string
-	fallback   []byte // derived barrier key if HSM uses wrap fallback
-}
-
-func NewSoftHSMProvider(info Info, cfg map[string]string, barrierKey []byte) (*SoftHSMProvider, error) {
-	modulePath := cfg["module_path"]
-	if modulePath == "" {
-		modulePath = "/opt/homebrew/lib/softhsm/libsofthsm2.so"
-	}
-	info.PublicConfig = map[string]string{
-		"module_path": modulePath,
-		"token_label": cfg["token_label"],
-		"key_label":   cfg["key_label"],
-	}
-	return &SoftHSMProvider{
-		info:       info,
-		modulePath: modulePath,
-		tokenLabel: cfg["token_label"],
-		pin:        cfg["pin"],
-		keyLabel:   cfg["key_label"],
-		fallback:   barrierKey,
-	}, nil
-}
-
-func (p *SoftHSMProvider) Info() Info { return p.info }
-
-func (p *SoftHSMProvider) HealthCheck(_ context.Context) error {
-	ctx := pkcs11.New(p.modulePath)
-	if ctx == nil {
-		return fmt.Errorf("softhsm: failed to load PKCS#11 module at %s", p.modulePath)
-	}
-	defer ctx.Destroy()
-	if err := ctx.Initialize(); err != nil {
-		return fmt.Errorf("softhsm: C_Initialize failed: %w", err)
-	}
-	defer ctx.Finalize()
-
-	slots, err := ctx.GetSlotList(true)
-	if err != nil {
-		return fmt.Errorf("softhsm: GetSlotList failed: %w", err)
-	}
-	if len(slots) == 0 {
-		return errors.New("softhsm: no initialized PKCS#11 token slots found")
-	}
-	session, err := ctx.OpenSession(slots[0], pkcs11.CKF_SERIAL_SESSION|pkcs11.CKF_RW_SESSION)
-	if err != nil {
-		return fmt.Errorf("softhsm: OpenSession failed: %w", err)
-	}
-	defer ctx.CloseSession(session)
-
-	if p.pin != "" {
-		if err := ctx.Login(session, pkcs11.CKU_USER, p.pin); err != nil {
-			return fmt.Errorf("softhsm: C_Login failed: %w", err)
-		}
-		defer ctx.Logout(session)
+func (p *LocalProvider) HealthCheck(_ context.Context) error {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	if p.sealed {
+		return ErrSealed
 	}
 	return nil
 }
 
-func (p *SoftHSMProvider) WrapKEK(ctx context.Context, plaintext, aad []byte) ([]byte, error) {
-	if err := p.HealthCheck(ctx); err != nil {
-		return nil, err
+func (p *LocalProvider) Seal() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for i := range p.barrierKey {
+		p.barrierKey[i] = 0
 	}
-	return aesGCMWrap(p.fallback, plaintext, aad)
+	p.sealed = true
 }
 
-func (p *SoftHSMProvider) UnwrapKEK(ctx context.Context, ciphertext, aad []byte) ([]byte, error) {
-	if err := p.HealthCheck(ctx); err != nil {
-		return nil, err
+func (p *LocalProvider) UpdateBarrierKey(newKey []byte) error {
+	if len(newKey) != 32 {
+		return errors.New("backend: barrier key must be 32 bytes")
 	}
-	return aesGCMUnwrap(p.fallback, ciphertext, aad)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if len(p.barrierKey) != 32 {
+		p.barrierKey = make([]byte, 32)
+	}
+	copy(p.barrierKey, newKey)
+	p.sealed = false
+	return nil
 }
 
-func (p *SoftHSMProvider) Close() error { return nil }
+func (p *LocalProvider) WrapKEK(_ context.Context, plaintext, aad []byte) ([]byte, error) {
+	p.mu.RLock()
+	if p.sealed || len(p.barrierKey) != 32 {
+		p.mu.RUnlock()
+		return nil, ErrSealed
+	}
+	bk := make([]byte, 32)
+	copy(bk, p.barrierKey)
+	p.mu.RUnlock()
+	return aesGCMWrap(bk, plaintext, aad)
+}
+
+func (p *LocalProvider) UnwrapKEK(_ context.Context, ciphertext, aad []byte) ([]byte, error) {
+	p.mu.RLock()
+	if p.sealed || len(p.barrierKey) != 32 {
+		p.mu.RUnlock()
+		return nil, ErrSealed
+	}
+	bk := make([]byte, 32)
+	copy(bk, p.barrierKey)
+	p.mu.RUnlock()
+	return aesGCMUnwrap(bk, ciphertext, aad)
+}
+
+func (p *LocalProvider) Close() error { return nil }
+
+// SoftHSMProvider is implemented in softhsm_cgo.go (cgo) and softhsm_nocgo.go (!cgo).
 
 // ============================================================================
 // 3. AWS KMS Provider (Direct SigV4 JSON-RPC against kms.<region>.amazonaws.com)

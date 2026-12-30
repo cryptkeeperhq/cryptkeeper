@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 
-FROM golang:1.25-alpine AS builder
+FROM golang:1.26-alpine AS builder
 ENV GOTOOLCHAIN=auto
 RUN apk --no-cache add gcc musl-dev
 WORKDIR /app

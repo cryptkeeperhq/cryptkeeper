@@ -7,8 +7,8 @@ type Secret struct {
 	PathID         string                 `json:"path_id" pg:"fk:path_id,unique:path_id_key_version"`
 	Key            string                 `json:"key" pg:"key,pk,unique:path_id_key_version"`
 	Version        int                    `json:"version" pg:"version,pk,unique:path_id_key_version"`
-	EncryptedDEK   []byte                 `json:"encrypted_dek"`
-	EncryptedValue []byte                 `json:"encrypted_value"`
+	EncryptedDEK   []byte                 `json:"-"`
+	EncryptedValue []byte                 `json:"-"`
 	Checksum       string                 `json:"checksum"`
 	Metadata       map[string]interface{} `json:"metadata"`
 	IsMultiValue   bool                   `json:"is_multi_value"`
@@ -38,8 +38,8 @@ type SecretDeletion struct {
 	PathID         string                 `json:"path_id" pg:"fk:path_id"`
 	Key            string                 `json:"key"`
 	Version        int                    `json:"version"`
-	EncryptedDEK   []byte                 `json:"encrypted_dek"`   // Encrypted Data Encryption Key
-	EncryptedValue []byte                 `json:"encrypted_value"` // Encrypted Secret Value
+	EncryptedDEK   []byte                 `json:"-"` // Encrypted Data Encryption Key
+	EncryptedValue []byte                 `json:"-"` // Encrypted Secret Value
 	Metadata       map[string]interface{} `json:"metadata"`
 	DeletedAt      time.Time              `json:"deleted_at"`
 	// Accesses       []SecretAccess         `json:"accesses"`

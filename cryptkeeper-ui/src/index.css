@@ -207,20 +207,26 @@ html.light .text-slate-100 {
   color: #0f172a !important;
 }
 
-/* Preserve crisp white text on solid accent buttons */
+/* Preserve crisp white text on solid accent buttons & badges */
 html.light .bg-indigo-600,
 html.light .bg-emerald-600,
 html.light .bg-purple-600,
 html.light .bg-cyan-600,
-html.light .bg-red-600 {
+html.light .bg-red-600,
+html.light .bg-\[\#0078D4\] {
   color: #ffffff !important;
 }
 html.light .bg-indigo-600 *,
 html.light .bg-emerald-600 *,
 html.light .bg-purple-600 *,
 html.light .bg-cyan-600 *,
-html.light .bg-red-600 * {
+html.light .bg-red-600 *,
+html.light .bg-\[\#0078D4\] * {
   color: #ffffff !important;
+}
+
+html.light .text-indigo-200 {
+  color: #0063b1 !important;
 }
 
 html.light .text-slate-200 {
@@ -331,4 +337,12 @@ html.light .cli-drawer-dark input {
   background-color: transparent !important;
   color: #ffffff !important;
   border-color: transparent !important;
+}
+
+html.light .cli-drawer-dark .hover\:text-white:hover {
+  color: #ffffff !important;
+}
+
+html.light .cli-drawer-dark .hover\:text-slate-200:hover {
+  color: #e2e8f0 !important;
 }

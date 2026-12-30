@@ -34,6 +34,10 @@ func (h *Handler) GetPath(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	if !h.hasResourcePermission(actorFromRequest(r), "secret", AccessLevelRead, path.Path) {
+		http.Error(w, "Access denied by RBAC policy for namespace "+path.Path, http.StatusForbidden)
+		return
+	}
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(dtoPath(path))
@@ -268,19 +272,24 @@ func (h *Handler) UpdatePath(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	if !h.hasResourcePermission(actorFromRequest(r), "secret", AccessLevelCreate, path.Path) {
-		http.Error(w, "Access denied by RBAC policy for namespace "+path.Path, http.StatusForbidden)
+	existingPath, err := db.GetPathByID(path.ID)
+	if err != nil {
+		http.Error(w, "namespace not found", http.StatusNotFound)
 		return
+	}
+	actor := actorFromRequest(r)
+	if !h.hasResourcePermission(actor, "secret", AccessLevelUpdate, existingPath.Path) {
+		http.Error(w, "Access denied by RBAC policy for namespace "+existingPath.Path, http.StatusForbidden)
+		return
+	}
+	if path.Path != "" && path.Path != existingPath.Path {
+		if !h.hasResourcePermission(actor, "secret", AccessLevelCreate, path.Path) {
+			http.Error(w, "Access denied by RBAC policy for target namespace "+path.Path, http.StatusForbidden)
+			return
+		}
 	}
 	if err := h.Policies.ValidateNamespaceCreation(path.Tags); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-
-	existingPath, err := db.GetPathByID(path.ID)
-
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 
@@ -295,7 +304,7 @@ func (h *Handler) UpdatePath(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(dtoPath(path))
+	json.NewEncoder(w).Encode(dtoPath(existingPath))
 }
 
 // ListAllPaths returns all paths regardless of permissions

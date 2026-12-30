@@ -193,6 +193,10 @@ export default function App() {
       const detail = (e as CustomEvent<Record<string, boolean>>).detail;
       if (detail) setFeatures(detail);
     };
+    const onSealUpdated = (e: Event) => {
+      const detail = (e as CustomEvent<{ sealed: boolean }>).detail;
+      if (detail && typeof detail.sealed === 'boolean') setSealed(detail.sealed);
+    };
     const onUnauth = () => setAuthed(false);
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
@@ -201,10 +205,12 @@ export default function App() {
       }
     };
     window.addEventListener('ck:features-updated', onFeaturesUpdated);
+    window.addEventListener('ck:seal-updated', onSealUpdated);
     window.addEventListener('ck:unauthorized', onUnauth);
     window.addEventListener('keydown', onKeyDown);
     return () => {
       window.removeEventListener('ck:features-updated', onFeaturesUpdated);
+      window.removeEventListener('ck:seal-updated', onSealUpdated);
       window.removeEventListener('ck:unauthorized', onUnauth);
       window.removeEventListener('keydown', onKeyDown);
     };
@@ -245,7 +251,8 @@ export default function App() {
               onClick={() => {
                 clearPendingCLIAuth();
                 setCliAuthReq(null);
-                window.location.hash = '#/overview';
+                window.history.replaceState(null, '', window.location.pathname + '#/overview');
+                setTabState('overview');
               }}
               className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-300"
             >
@@ -426,10 +433,10 @@ export default function App() {
           <div className="max-w-6xl mx-auto">
             {tab === 'overview' && <OverviewPage onNavigate={setTab} />}
             {tab === 'kms' && <KmsPage />}
-            {tab === 'transform' && <TransformPage />}
+            {tab === 'transform' && (features.transform === false ? <OverviewPage onNavigate={setTab} /> : <TransformPage />)}
             {tab === 'backends' && <BackendsPage />}
-            {tab === 'pki' && <PkiPage />}
-            {tab === 'kmip' && <KmipPage />}
+            {tab === 'pki' && (features.pki === false ? <OverviewPage onNavigate={setTab} /> : <PkiPage />)}
+            {tab === 'kmip' && (features.kmip === false ? <OverviewPage onNavigate={setTab} /> : <KmipPage />)}
             {tab === 'secrets' && <SecretsPage />}
             {tab === 'access' && <AccessPage />}
             {tab === 'wal' && <WalAuditPage />}
@@ -454,6 +461,7 @@ export default function App() {
         open={paletteOpen}
         onClose={() => setPaletteOpen(false)}
         onNavigate={setTab}
+        features={features}
       />
     </div>
   );

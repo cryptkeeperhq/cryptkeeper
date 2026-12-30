@@ -3,6 +3,7 @@ package cmd
 import (
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"strconv"
 
 	"github.com/spf13/cobra"
@@ -115,7 +116,7 @@ func init() {
 		Short: "List all secrets in a namespace",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			raw, err := doAPI("GET", "/secrets?path="+args[0], nil)
+			raw, err := doAPI("GET", "/secrets?path="+url.QueryEscape(args[0]), nil)
 			if err != nil {
 				return err
 			}
@@ -147,7 +148,7 @@ func init() {
 		Short: "Read and decrypt a secret value",
 		Args:  cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			raw, err := doAPI("GET", fmt.Sprintf("/secrets/version?path=%s&key=%s", args[0], args[1]), nil)
+			raw, err := doAPI("GET", fmt.Sprintf("/secrets/version?path=%s&key=%s", url.QueryEscape(args[0]), url.QueryEscape(args[1])), nil)
 			if err != nil {
 				return err
 			}
@@ -191,7 +192,7 @@ func init() {
 			if pathID == "" {
 				return fmt.Errorf("namespace %q not found (create it with `cryptkeeper-cli secrets namespace create %s`)", args[0], args[0])
 			}
-			raw, err := doAPI("POST", "/secrets?path="+args[0], map[string]string{
+			raw, err := doAPI("POST", "/secrets?path="+url.QueryEscape(args[0]), map[string]string{
 				"path_id": pathID,
 				"key":     args[1],
 				"value":   args[2],
@@ -212,7 +213,7 @@ func init() {
 			ver := "1"
 			if len(args) == 3 {
 				ver = args[2]
-			} else if cur, err := doAPI("GET", fmt.Sprintf("/secrets/version?path=%s&key=%s", args[0], args[1]), nil); err == nil {
+			} else if cur, err := doAPI("GET", fmt.Sprintf("/secrets/version?path=%s&key=%s", url.QueryEscape(args[0]), url.QueryEscape(args[1])), nil); err == nil {
 				var s struct {
 					Version int `json:"version"`
 				}
@@ -220,7 +221,7 @@ func init() {
 					ver = strconv.Itoa(s.Version)
 				}
 			}
-			raw, err := doAPI("DELETE", fmt.Sprintf("/secrets/delete?path=%s&key=%s&version=%s", args[0], args[1], ver), nil)
+			raw, err := doAPI("DELETE", fmt.Sprintf("/secrets/delete?path=%s&key=%s&version=%s", url.QueryEscape(args[0]), url.QueryEscape(args[1]), url.QueryEscape(ver)), nil)
 			if err != nil {
 				return err
 			}

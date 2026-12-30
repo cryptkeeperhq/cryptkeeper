@@ -130,6 +130,7 @@ kubectl create secret generic cryptkeeper-master-key \
 
 helm upgrade --install cryptkeeper ./charts/cryptkeeper \
   --namespace cryptkeeper --create-namespace \
+  --set env=development \
   --set existingMasterKeySecret=cryptkeeper-master-key
 
 # Optional: Kubernetes Sidecar / initContainer Agent for secrets & ACME PQC cert injection

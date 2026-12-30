@@ -587,7 +587,7 @@ func (h *Handler) mintSessionFromOIDCClaims(p *models.OIDCProvider, rawIDToken s
 		Username: username,
 		AuthType: "user",
 		RegisteredClaims: jwt.RegisteredClaims{
-			ExpiresAt: jwt.NewNumericDate(time.Now().Add(12 * time.Hour)),
+			ExpiresAt: jwt.NewNumericDate(time.Now().Add(h.Policies.SessionDuration())),
 		},
 	}
 	tok := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)

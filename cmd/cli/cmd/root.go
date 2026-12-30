@@ -33,7 +33,7 @@ type ProfileCredentials struct {
 	URL        string `json:"url"`
 	Token      string `json:"token"`
 	Username   string `json:"username,omitempty"`
-	AuthMethod string `json:"auth_method,omitempty"` // password, token, approle
+	AuthMethod string `json:"auth_method,omitempty"` // password, token, browser, sso
 	Insecure   bool   `json:"insecure,omitempty"`
 	CACert     string `json:"cacert,omitempty"`
 	SavedAt    string `json:"saved_at,omitempty"`
@@ -121,7 +121,10 @@ func saveCredentialStore(store *CredentialStore) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(p, append(data, '\n'), 0o600)
+	if err := os.WriteFile(p, append(data, '\n'), 0o600); err != nil {
+		return err
+	}
+	return os.Chmod(p, 0o600)
 }
 
 func activeProfileName(store *CredentialStore) string {

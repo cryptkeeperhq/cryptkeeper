@@ -123,6 +123,10 @@ func (h *Handler) TransformJSON(w http.ResponseWriter, r *http.Request) {
 	if err := decodeJSONBody(w, r, &body); err != nil {
 		return
 	}
+	if body.Decode && !h.hasResourcePermission(actorFromRequest(r), "transform", "decode", "*") {
+		http.Error(w, "Access denied: transform:decode permission required when decode=true", http.StatusForbidden)
+		return
+	}
 	out, err := h.Transform.TransformJSON(body.Document, body.FieldRules, body.Tweak, body.Decode)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)

@@ -723,11 +723,14 @@ func (s *Service) SetIntermediateStatus(id, status, actor string) (*models.Inter
 	return ca, nil
 }
 
-// DeleteIntermediate permanently removes an Intermediate CA record from the store.
+// DeleteIntermediate permanently removes a non-active Intermediate CA record from the store.
 func (s *Service) DeleteIntermediate(id, actor string) error {
 	ca, err := s.store.GetIntermediate(id)
 	if err != nil {
 		return err
+	}
+	if ca.Status == "active" {
+		return errors.New("pki: disable the Intermediate CA before deleting it")
 	}
 	if err := s.store.DeleteIntermediate(ca.ID); err != nil {
 		return err
@@ -1064,10 +1067,16 @@ func (s *Service) VerifyClientCertChain(rawCerts [][]byte, extraRoots *x509.Cert
 		roots = extraRoots.Clone()
 	}
 
+	disabledCAs := make(map[string]bool)
 	cas, err := s.store.ListIntermediates("")
 	if err == nil {
 		for _, ca := range cas {
 			if ca.Status != "active" {
+				if ca.CertificatePEM != "" {
+					if c, pErr := parseCertPEM(ca.CertificatePEM); pErr == nil {
+						disabledCAs[string(c.Raw)] = true
+					}
+				}
 				continue
 			}
 			// Trust active Sub-CA directly (and its external root chain if present)
@@ -1080,19 +1089,30 @@ func (s *Service) VerifyClientCertChain(rawCerts [][]byte, extraRoots *x509.Cert
 		}
 	}
 
-	// Include any intermediate certs sent by the client
+	// Include any intermediate certs sent by the client, excluding disabled/revoked Sub-CAs
 	for _, raw := range rawCerts[1:] {
 		if ic, err := x509.ParseCertificate(raw); err == nil {
+			if disabledCAs[string(ic.Raw)] {
+				return errors.New("pki: client certificate was issued by a disabled Intermediate CA")
+			}
 			inters.AddCert(ic)
 		}
 	}
 
-	if _, err := leaf.Verify(x509.VerifyOptions{
+	chains, err := leaf.Verify(x509.VerifyOptions{
 		Roots:         roots,
 		Intermediates: inters,
 		KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
-	}); err != nil {
+	})
+	if err != nil {
 		return fmt.Errorf("pki: client cert verification failed: %w", err)
+	}
+	for _, chain := range chains {
+		for _, cert := range chain[1:] {
+			if disabledCAs[string(cert.Raw)] {
+				return errors.New("pki: client certificate chain includes a disabled Intermediate CA")
+			}
+		}
 	}
 	return nil
 }

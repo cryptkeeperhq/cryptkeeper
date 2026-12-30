@@ -269,7 +269,15 @@ func init() {
 			}
 			sort.Strings(names)
 			if wantsJSON() {
-				out, _ := json.MarshalIndent(store, "", "  ")
+				sanitized := CredentialStore{
+					ActiveProfile: store.ActiveProfile,
+					Profiles:      make(map[string]ProfileCredentials, len(store.Profiles)),
+				}
+				for name, p := range store.Profiles {
+					p.Token = maskToken(p.Token)
+					sanitized.Profiles[name] = p
+				}
+				out, _ := json.MarshalIndent(sanitized, "", "  ")
 				fmt.Println(string(out))
 				return nil
 			}

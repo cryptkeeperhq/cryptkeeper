@@ -126,9 +126,15 @@ func TestKMIPCertManager_HotSwapAndProductionGuard(t *testing.T) {
 		t.Fatalf("expected error after disabling sole Sub-CA in production")
 	}
 
-	// 6. Re-enable then delete Sub-CA
+	// 6. Re-enable, verify deleting an active Sub-CA is rejected, then disable and delete
 	if _, err := pkiSvc.SetIntermediateStatus(ca.ID, "active", "admin"); err != nil {
 		t.Fatalf("SetIntermediateStatus(active): %v", err)
+	}
+	if err := pkiSvc.DeleteIntermediate(ca.ID, "admin"); err == nil {
+		t.Fatalf("expected error deleting active Sub-CA without disabling first")
+	}
+	if _, err := pkiSvc.SetIntermediateStatus(ca.ID, "disabled", "admin"); err != nil {
+		t.Fatalf("SetIntermediateStatus(disabled): %v", err)
 	}
 	if err := pkiSvc.DeleteIntermediate(ca.ID, "admin"); err != nil {
 		t.Fatalf("DeleteIntermediate: %v", err)

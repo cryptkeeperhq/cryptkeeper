@@ -35,6 +35,8 @@ type ServerConfig struct {
 	IsSealed func() bool
 	// IsEnabled returns false when the KMIP module is globally disabled via Admin Plane.
 	IsEnabled func() bool
+	// ValidateKeyCreation enforces global GovernancePolicy on KMIP OpCreate/OpCreateKeyPair/OpRegister.
+	ValidateKeyCreation func(algorithm string, tags map[string]string) error
 }
 
 // OperationLog records a recent KMIP operation for observability in the console.
@@ -569,6 +571,12 @@ func (s *Server) dispatchOp(clientID string, op uint32, payload Item) Item {
 		}
 		if s.cfg.Authorize != nil {
 			if action, needsAuth := kmipOpToKMSAction(op); needsAuth {
+				// Raw key export via OpGet requires privileged "export" action; X.509 public-key-only stays "read".
+				if op == OpGet {
+					if kf, ok := payload.Find(TagKeyFormatType); !ok || kf.EnumVal != KeyFormatX509 {
+						action = "export"
+					}
+				}
 				resource := "*"
 				if uid, ok := payload.Find(TagUniqueIdentifier); ok && uid.StrVal != "" {
 					resource = uid.StrVal
@@ -661,6 +669,12 @@ func (s *Server) dispatchOp(clientID string, op uint32, payload Item) Item {
 
 	case OpCreate:
 		meta := extractTemplateMeta(payload)
+		if s.cfg.ValidateKeyCreation != nil {
+			if err := s.cfg.ValidateKeyCreation(meta.Algorithm, meta.Tags); err != nil {
+				s.recordOp(clientID, "Create", meta.Name, "Denied")
+				return errBatchItem(op, ReasonPermissionDenied, err.Error())
+			}
+		}
 		key, err := s.kms.CreateKey(kms.CreateKeyRequest{
 			Name:         meta.Name,
 			Algorithm:    meta.Algorithm,
@@ -696,6 +710,12 @@ func (s *Server) dispatchOp(clientID string, op uint32, payload Item) Item {
 		if meta.Algorithm == kms.AlgAES256GCM {
 			meta.Algorithm = kms.AlgMLDSA65 // Default keypair to PQC ML-DSA-65 if unspecified
 		}
+		if s.cfg.ValidateKeyCreation != nil {
+			if err := s.cfg.ValidateKeyCreation(meta.Algorithm, meta.Tags); err != nil {
+				s.recordOp(clientID, "CreateKeyPair", meta.Name, "Denied")
+				return errBatchItem(op, ReasonPermissionDenied, err.Error())
+			}
+		}
 		key, err := s.kms.CreateKey(kms.CreateKeyRequest{
 			Name:         meta.Name,
 			Algorithm:    meta.Algorithm,
@@ -728,6 +748,12 @@ func (s *Server) dispatchOp(clientID string, op uint32, payload Item) Item {
 
 	case OpRegister:
 		alg, name := extractAlgAndName(payload)
+		if s.cfg.ValidateKeyCreation != nil {
+			if err := s.cfg.ValidateKeyCreation(alg, nil); err != nil {
+				s.recordOp(clientID, "Register", name, "Denied")
+				return errBatchItem(op, ReasonPermissionDenied, err.Error())
+			}
+		}
 		var rawMat []byte
 		if km, ok := payload.Find(TagKeyMaterial); ok {
 			rawMat = km.BytesVal

@@ -28,7 +28,7 @@ import { SectionRail } from '../components/SectionRail';
 
 interface ACMEOrderItem {
   id: string;
-  domains: string[];
+  identifiers: string[];
   status: string;
   expires_at?: string;
   created_at?: string;
@@ -349,6 +349,7 @@ export const PkiPage: React.FC = () => {
         onSelect={(id) => {
           setPkiTab(id as typeof pkiTab);
           setPanel('none');
+          setPemOutput(null);
         }}
         groups={[
           {
@@ -1044,7 +1045,7 @@ export const PkiPage: React.FC = () => {
                 {acmeOrders.map((o) => (
                   <div key={o.id} className="p-3 rounded-xl bg-slate-950 border border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs">
                     <div>
-                      <div className="font-semibold text-white">{(o.domains || []).join(', ')}</div>
+                      <div className="font-semibold text-white">{(o.identifiers || []).join(', ')}</div>
                       <div className="text-[11px] text-slate-500 font-mono mt-0.5">Order ID: {o.id}</div>
                     </div>
                     <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 text-[11px] font-semibold uppercase">

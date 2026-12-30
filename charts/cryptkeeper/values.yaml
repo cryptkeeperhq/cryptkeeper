@@ -35,14 +35,22 @@ postgres:
   # Override in production: --set postgres.password=<strong-password>
   password: mysecretpassword
   database: cryptkeeper
+  # Defaults to "disable" when bundled=true, or "require" for external databases
+  sslMode: ""
 
 # Override in production (>= 32 random chars): --set jwtKey=<strong-secret>
 jwtKey: "cryptkeeper-k8s-dev-jwt-secret-change-in-prod"
-# Shared Tink binary master.key. Required in multi-replica HA mode so all pods share one barrier key.
+# Set true for Zero-Disk-Key mode (no master.key on disk; unseal via Shamir M-of-N or Cloud KMS Auto-Unseal)
+zeroDiskKey: false
+# Shared Tink binary master.key. Required in multi-replica HA mode unless zeroDiskKey=true.
 # Either reference a pre-created K8s Secret containing key "master.key" (recommended):
 existingMasterKeySecret: ""
 # Or pass inline via --set-file masterKey=master.key:
 masterKey: ""
+
+kmip:
+  tlsMode: "auto-pki" # "auto-pki" or "static"
+  serverSans: ""      # Comma-separated extra DNS/IP SANs for auto-issued KMIP server cert
 
 # In multi-replica HA mode, PostgreSQL is the durable cluster source of truth.
 # Each pod's encrypted WAL acts as a node-local, tamper-evident AEAD audit log.
@@ -52,6 +60,12 @@ wal:
   existingClaim: ""
   size: "5Gi"
   storageClassName: ""
+  failClosed: false
+  anchorFile: ""
+  anchorWebhookUrl: ""
+
+# Additional environment variables injected into the cryptkeeper server container (key: value)
+extraEnv: {}
 
 pdb:
   enabled: true

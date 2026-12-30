@@ -20,10 +20,10 @@ import { SectionRail } from '../components/SectionRail';
 
 const ACTION_OPTIONS: Record<string, string[]> = {
   secret: ['list', 'read', 'create', 'update', 'delete'],
-  kms: ['list', 'read', 'create', 'encrypt', 'decrypt', 'sign', 'rotate', 'update'],
-  pki: ['list', 'read', 'create', 'revoke'],
-  transform: ['list', 'read', 'create', 'encode', 'decode'],
-  '*': ['list', 'read', 'create', 'update', 'delete', 'encrypt', 'decrypt', 'sign', 'rotate'],
+  kms: ['list', 'read', 'create', 'encrypt', 'decrypt', 'sign', 'verify', 'rotate', 'update'],
+  pki: ['list', 'read', 'issue', 'revoke', 'admin'],
+  transform: ['list', 'read', 'create', 'encode', 'decode', 'delete'],
+  '*': ['list', 'read', 'create', 'update', 'delete', 'encrypt', 'decrypt', 'sign', 'verify', 'rotate'],
 };
 
 function defaultResourceTypeForRole(role: string): string {
@@ -872,9 +872,15 @@ export const AccessPage: React.FC = () => {
               </button>
               <button
                 onClick={async () => {
-                  await api.post('/admin/seal');
-                  setNotice('Barrier sealed');
-                  await load();
+                  setError('');
+                  try {
+                    await api.post('/admin/seal');
+                    window.dispatchEvent(new CustomEvent('ck:seal-updated', { detail: { sealed: true } }));
+                    setNotice('Barrier sealed');
+                    await load();
+                  } catch (err) {
+                    setError(err instanceof Error ? err.message : 'Seal failed');
+                  }
                 }}
                 className="px-3.5 py-2 rounded-lg bg-amber-500/15 text-amber-300 border border-amber-500/30 text-xs"
               >
@@ -886,6 +892,7 @@ export const AccessPage: React.FC = () => {
                     setError('');
                     try {
                       await api.post('/admin/unseal', {});
+                      window.dispatchEvent(new CustomEvent('ck:seal-updated', { detail: { sealed: false } }));
                       setNotice('Barrier auto-unsealed via backend KEK!');
                       await load();
                     } catch (err) {
@@ -913,6 +920,7 @@ export const AccessPage: React.FC = () => {
                     try {
                       const res = await api.post<{ sealed: boolean; shares_provided: number }>('/admin/unseal', { share: unsealInput.trim() });
                       setUnsealInput('');
+                      window.dispatchEvent(new CustomEvent('ck:seal-updated', { detail: { sealed: !!res.sealed } }));
                       setNotice(res.sealed ? `Accepted share (${res.shares_provided}/${sealInfo.shares_threshold})` : 'Vault unsealed via Shamir threshold!');
                       await load();
                     } catch (err) {

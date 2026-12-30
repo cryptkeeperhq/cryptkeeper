@@ -14,7 +14,7 @@ type Path struct {
 	// TODO: Change to string
 	CreatedBy int64 `json:"created_by"`
 
-	KeyData []byte `json:"key_data"`
+	KeyData []byte `json:"-"`
 
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`

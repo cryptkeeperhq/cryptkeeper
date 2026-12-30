@@ -33,7 +33,7 @@ func init() {
 				CurrentVersion int    `json:"current_version"`
 				State          string `json:"state"`
 				IsPQC          bool   `json:"is_pqc"`
-				ExternalKeyURI string `json:"external_key_uri"`
+				ExternalKeyURI string `json:"external_ref"`
 			}
 			if err := json.Unmarshal(raw, &keys); err != nil {
 				printPrettyJSON(raw)
@@ -86,7 +86,7 @@ func init() {
 				"description": keyDesc,
 			}
 			if keyProvMode != "" {
-				body["provisioning_mode"] = keyProvMode
+				body["key_mode"] = keyProvMode
 			}
 			raw, err := doAPI("POST", "/kms/keys", body)
 			if err != nil {
@@ -102,7 +102,7 @@ func init() {
 				Algorithm      string `json:"algorithm"`
 				BackendID      string `json:"backend_id"`
 				State          string `json:"state"`
-				ExternalKeyURI string `json:"external_key_uri"`
+				ExternalKeyURI string `json:"external_ref"`
 			}
 			if err := json.Unmarshal(raw, &k); err != nil {
 				printPrettyJSON(raw)
@@ -126,7 +126,7 @@ func init() {
 	createCmd.Flags().StringVar(&keyAlg, "alg", "ML-KEM-768", "Algorithm (ML-KEM-768, ML-DSA-65, X25519-ML-KEM-768, AES-256-GCM, ECDSA-P256, RSA-2048, ...)")
 	createCmd.Flags().StringVar(&keyBackend, "backend", "postgres", "Target storage/cloud backend ID")
 	createCmd.Flags().StringVar(&keyDesc, "description", "", "Optional key description")
-	createCmd.Flags().StringVar(&keyProvMode, "mode", "", "Cloud CMK provisioning mode (cloud-native or byok)")
+	createCmd.Flags().StringVar(&keyProvMode, "mode", "", "Cloud CMK provisioning mode (cloud-native or cloud-byok)")
 	_ = createCmd.MarkFlagRequired("name")
 	kmsCmd.AddCommand(createCmd)
 
@@ -206,8 +206,8 @@ func init() {
 		Args:  cobra.ExactArgs(3),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			raw, err := doAPI("POST", "/kms/keys/"+args[0]+"/verify", map[string]string{
-				"message":   args[1],
-				"signature": args[2],
+				"message":       args[1],
+				"signature_b64": args[2],
 			})
 			if err != nil {
 				return err
@@ -236,7 +236,7 @@ func init() {
 		Short: "Decapsulate an ML-KEM / Hybrid KEM ciphertext to recover the shared secret",
 		Args:  cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			raw, err := doAPI("POST", "/kms/keys/"+args[0]+"/decapsulate", map[string]string{"ciphertext": args[1]})
+			raw, err := doAPI("POST", "/kms/keys/"+args[0]+"/decapsulate", map[string]string{"ciphertext_b64": args[1]})
 			if err != nil {
 				return err
 			}

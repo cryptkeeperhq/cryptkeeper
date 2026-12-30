@@ -19,6 +19,7 @@ interface Props {
   open: boolean;
   onClose: () => void;
   onNavigate: (tab: string) => void;
+  features?: Record<string, boolean>;
 }
 
 interface PaletteItem {
@@ -30,7 +31,7 @@ interface PaletteItem {
   action: () => Promise<void> | void;
 }
 
-export const CommandPalette: React.FC<Props> = ({ open, onClose, onNavigate }) => {
+export const CommandPalette: React.FC<Props> = ({ open, onClose, onNavigate, features }) => {
   const [query, setQuery] = useState('');
   const [keys, setKeys] = useState<ManagedKey[]>([]);
   const [paths, setPaths] = useState<SecretPath[]>([]);
@@ -55,15 +56,17 @@ export const CommandPalette: React.FC<Props> = ({ open, onClose, onNavigate }) =
 
   const items = useMemo<PaletteItem[]>(() => {
     const navItems: PaletteItem[] = [
-      { id: 'nav-overview', group: 'Navigate', label: 'Platform Overview', hint: 'Bento topology & Watchtower', icon: ArrowRight, action: () => { onNavigate('overview'); onClose(); } },
-      { id: 'nav-kms', group: 'Navigate', label: 'KMS & PQC Keys', hint: 'ML-KEM, ML-DSA, AES', icon: KeyRound, action: () => { onNavigate('kms'); onClose(); } },
-      { id: 'nav-kmip', group: 'Navigate', label: 'KMIP Server', hint: 'OASIS TTLV :5696', icon: Terminal, action: () => { onNavigate('kmip'); onClose(); } },
-      { id: 'nav-transform', group: 'Navigate', label: 'Transform Engine', hint: 'FF1, Blind Index, LLM Guard', icon: ArrowRight, action: () => { onNavigate('transform'); onClose(); } },
-      { id: 'nav-backends', group: 'Navigate', label: 'Storage Backends', hint: 'HSM & Cloud KMS roots', icon: ArrowRight, action: () => { onNavigate('backends'); onClose(); } },
+      { id: 'nav-overview', group: 'Navigate', label: 'Platform Overview', hint: 'Cluster topology & Watchtower', icon: ArrowRight, action: () => { onNavigate('overview'); onClose(); } },
+      { id: 'nav-kms', group: 'Navigate', label: 'KMS & PQC Keys', hint: 'ML-KEM, ML-DSA, AES, Cloud CMK', icon: KeyRound, action: () => { onNavigate('kms'); onClose(); } },
+      ...(features?.kmip === false ? [] : [{ id: 'nav-kmip', group: 'Navigate', label: 'KMIP Server', hint: 'OASIS TTLV :5696', icon: Terminal, action: () => { onNavigate('kmip'); onClose(); } }]),
+      ...(features?.transform === false ? [] : [{ id: 'nav-transform', group: 'Navigate', label: 'Transform Engine', hint: 'FF1, Blind Index, LLM Guard', icon: ArrowRight, action: () => { onNavigate('transform'); onClose(); } }]),
+      { id: 'nav-backends', group: 'Navigate', label: 'Storage Backends', hint: 'HSM, Cloud KMS & Tenants', icon: ArrowRight, action: () => { onNavigate('backends'); onClose(); } },
       { id: 'nav-secrets', group: 'Navigate', label: 'Secrets Vault', hint: 'Versioned KV namespaces', icon: FolderKey, action: () => { onNavigate('secrets'); onClose(); } },
-      { id: 'nav-pki', group: 'Navigate', label: 'PKI & Sub-CAs', hint: 'PQC Hybrid certs & ACME v2', icon: Award, action: () => { onNavigate('pki'); onClose(); } },
-      { id: 'nav-access', group: 'Navigate', label: 'Access & RBAC', hint: 'Scoped RBAC, OIDC, Quorum, Shamir', icon: ShieldCheck, action: () => { onNavigate('access'); onClose(); } },
-      { id: 'nav-wal', group: 'Navigate', label: 'WAL & Audit Chain', hint: 'Encrypted hash chain', icon: HardDrive, action: () => { onNavigate('wal'); onClose(); } },
+      ...(features?.pki === false ? [] : [{ id: 'nav-pki', group: 'Navigate', label: 'PKI & Sub-CAs', hint: 'PQC Hybrid certs & ACME v2', icon: Award, action: () => { onNavigate('pki'); onClose(); } }]),
+      { id: 'nav-access', group: 'Navigate', label: 'Access & RBAC', hint: 'Scoped RBAC, Tokens, Quorum, Shamir', icon: ShieldCheck, action: () => { onNavigate('access'); onClose(); } },
+      { id: 'nav-wal', group: 'Navigate', label: 'WAL & Audit Chain', hint: 'Encrypted hash chain & anchoring', icon: HardDrive, action: () => { onNavigate('wal'); onClose(); } },
+      { id: 'nav-integrations', group: 'Navigate', label: 'Integrations', hint: 'CMDB/CBOM, Webhooks & SIEM', icon: ArrowRight, action: () => { onNavigate('integrations'); onClose(); } },
+      { id: 'nav-admin', group: 'Navigate', label: 'Admin Settings', hint: 'Feature toggles, OIDC/SSO & Crypto Policies', icon: ShieldCheck, action: () => { onNavigate('admin'); onClose(); } },
     ];
 
     const quickActions: PaletteItem[] = [
@@ -74,8 +77,12 @@ export const CommandPalette: React.FC<Props> = ({ open, onClose, onNavigate }) =
         hint: 'POST /api/wal/verify',
         icon: ShieldCheck,
         action: async () => {
-          const res = await api.post<{ valid: boolean; records_checked: number }>('/wal/verify');
-          setFeedback(res.valid ? `✓ WAL Verified (${res.records_checked} records intact)` : '✗ WAL integrity check failed');
+          try {
+            const res = await api.post<{ valid: boolean; records_checked: number }>('/wal/verify');
+            setFeedback(res.valid ? `✓ WAL Verified (${res.records_checked} records intact)` : '✗ WAL integrity check failed');
+          } catch (err) {
+            setFeedback(`✗ ${err instanceof Error ? err.message : 'WAL verify failed'}`);
+          }
         },
       },
     ];
@@ -102,8 +109,12 @@ export const CommandPalette: React.FC<Props> = ({ open, onClose, onNavigate }) =
           hint: `Rotate to v${k.current_version + 1}`,
           icon: RotateCw,
           action: async () => {
-            const updated = await api.post<ManagedKey>(`/kms/keys/${k.id}/rotate`);
-            setFeedback(`✓ Rotated "${updated.name}" to v${updated.current_version}`);
+            try {
+              const updated = await api.post<ManagedKey>(`/kms/keys/${k.id}/rotate`);
+              setFeedback(`✓ Rotated "${updated.name}" to v${updated.current_version}`);
+            } catch (err) {
+              setFeedback(`✗ ${err instanceof Error ? err.message : 'Rotate failed'}`);
+            }
           },
         });
       }

@@ -23,7 +23,11 @@ var oidMLDSA65Sig = asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 3, 18}
 // for an Intermediate CA from the master barrier key + Sub-CA ID so every Active Sub-CA
 // can issue PQC Hybrid (ECDSA-P256 + ML-DSA-65) certificates immediately.
 func (s *Service) deriveMLDSA65CAKey(caID string) (*mldsa65.PublicKey, *mldsa65.PrivateKey) {
-	seed := sha256.Sum256(append([]byte("cryptkeeper:pki:mldsa65:"+caID+":"), s.barrierKey...))
+	bk, err := s.currentBarrierKey()
+	if err != nil {
+		return nil, nil
+	}
+	seed := sha256.Sum256(append([]byte("cryptkeeper:pki:mldsa65:"+caID+":"), bk...))
 	return mldsa65.NewKeyFromSeed(&seed)
 }
 
@@ -44,6 +48,9 @@ func pqcCertSigningPayload(serialHex, cn string, notAfter time.Time, pubKeyBytes
 // and returns an X.509 v3 extension carrying the raw 3309-byte ML-DSA-65 signature.
 func (s *Service) buildMLDSA65Extension(caID, serialHex, cn string, notAfter time.Time, leafPubDER []byte) (pkix.Extension, error) {
 	_, priv := s.deriveMLDSA65CAKey(caID)
+	if priv == nil {
+		return pkix.Extension{}, ErrSealed
+	}
 	payload := pqcCertSigningPayload(serialHex, cn, notAfter, leafPubDER)
 	sig := make([]byte, mldsa65.SignatureSize)
 	if err := mldsa65.SignTo(priv, payload, nil, false, sig); err != nil {

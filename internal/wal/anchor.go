@@ -12,8 +12,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
+
+var anchorFileMu sync.Mutex
 
 // ErrTruncationDetected is returned when a WAL verification shows the live chain
 // is shorter than or diverges from an externally anchored head.
@@ -104,6 +107,7 @@ func (w *WAL) writeAnchor(cfg AnchorConfig, nid string, lsn uint64, hashHex stri
 	}
 
 	if cfg.FilePath != "" {
+		anchorFileMu.Lock()
 		if dir := filepath.Dir(cfg.FilePath); dir != "" && dir != "." {
 			_ = os.MkdirAll(dir, 0o700)
 		}
@@ -111,6 +115,7 @@ func (w *WAL) writeAnchor(cfg AnchorConfig, nid string, lsn uint64, hashHex stri
 		if os.WriteFile(tmp, append(raw, '\n'), 0o600) == nil {
 			_ = os.Rename(tmp, cfg.FilePath)
 		}
+		anchorFileMu.Unlock()
 	}
 
 	if cfg.WebhookURL != "" {
@@ -188,6 +193,14 @@ func (w *WAL) VerifyWithAnchor(expectedMinLSN uint64, expectedHash string) Verif
 			if raw, err := os.ReadFile(anchorPath); err == nil {
 				var a HeadAnchor
 				if json.Unmarshal(raw, &a) == nil && a.LSN > 0 {
+					if a.HMAC != "" {
+						expectedHMAC := w.signAnchor(a.LSN, a.Hash, a.Timestamp, a.NodeID)
+						if !hmac.Equal([]byte(strings.ToLower(a.HMAC)), []byte(strings.ToLower(expectedHMAC))) {
+							res.Valid = false
+							res.Error = fmt.Sprintf("%v: external anchor file HMAC verification failed (possible anchor tampering)", ErrTruncationDetected)
+							return res
+						}
+					}
 					expectedMinLSN = a.LSN
 					expectedHash = a.Hash
 				}

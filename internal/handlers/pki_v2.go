@@ -1,7 +1,6 @@
 package handlers
 
 import (
-	"encoding/json"
 	"net/http"
 	"strings"
 
@@ -89,7 +88,11 @@ func (h *Handler) CreateDevIntermediate(w http.ResponseWriter, r *http.Request) 
 		Organization string `json:"organization"`
 		TenantID     string `json:"tenant_id"`
 	}
-	_ = decodeJSONBody(w, r, &body)
+	if r.ContentLength > 0 {
+		if err := decodeJSONBody(w, r, &body); err != nil {
+			return
+		}
+	}
 	ca, err := h.PKI.CreateDevIntermediate(body.Name, body.CommonName, body.Organization, body.TenantID, actorFromRequest(r))
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -192,7 +195,11 @@ func (h *Handler) RevokePKICertificate(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Reason string `json:"reason"`
 	}
-	_ = decodeJSONBody(w, r, &body)
+	if r.ContentLength > 0 {
+		if err := decodeJSONBody(w, r, &body); err != nil {
+			return
+		}
+	}
 	cert, err := h.PKI.RevokeCertificate(id, body.Reason, actorFromRequest(r))
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -293,7 +300,15 @@ func (h *Handler) ACMEFinalizeOrder(w http.ResponseWriter, r *http.Request) {
 		IntermediateID string `json:"intermediate_id"`
 		PQCHybrid      bool   `json:"pqc_hybrid"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&body)
+	if r.ContentLength > 0 {
+		if err := decodeJSONBody(w, r, &body); err != nil {
+			return
+		}
+	}
+	if err := h.Policies.ValidateCertIssuance(90, nil); err != nil {
+		http.Error(w, err.Error(), http.StatusForbidden)
+		return
+	}
 	order, bundle, err := h.ACME.FinalizeOrder(orderID, body.CSRPEM, body.IntermediateID, body.PQCHybrid)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)

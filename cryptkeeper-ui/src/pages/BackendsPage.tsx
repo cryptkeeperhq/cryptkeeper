@@ -261,6 +261,14 @@ export const BackendsPage: React.FC = () => {
     try {
       const cleanedCfg: Record<string, string> = {};
       Object.entries(cfgValues).forEach(([k, v]) => {
+        if (selectedType === 'aws-kms') {
+          if (awsAuthMode === 'profile' && (k === 'access_key_id' || k === 'secret_access_key' || k === 'session_token')) {
+            return;
+          }
+          if (awsAuthMode === 'static' && k === 'aws_profile') {
+            return;
+          }
+        }
         if (v !== undefined && v.trim() !== '') {
           cleanedCfg[k] = v.trim();
         }
@@ -1436,6 +1444,11 @@ export const BackendsPage: React.FC = () => {
         }
       >
         <form onSubmit={handleSaveBackend} className="space-y-6">
+          {error && (
+            <div className="p-3 rounded-xl bg-red-500/10 border border-red-500/30 text-red-300 text-xs flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0" /> {error}
+            </div>
+          )}
           {/* Step 1: Provider Selection (Create only) */}
           {!editingId && (
             <div className="space-y-2.5">
@@ -1512,11 +1525,15 @@ export const BackendsPage: React.FC = () => {
                   onChange={(e) => setTenantId(e.target.value)}
                   className="w-full px-3 py-2 bg-slate-950 border border-slate-800 focus:border-indigo-500 rounded-lg text-sm text-white outline-none"
                 >
-                  {tenants.map((t) => (
-                    <option key={t.id} value={t.id}>
-                      {t.name}
-                    </option>
-                  ))}
+                  {tenants.length === 0 ? (
+                    <option value="default">Default Tenant</option>
+                  ) : (
+                    tenants.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.name}
+                      </option>
+                    ))
+                  )}
                 </select>
               </div>
             </div>
@@ -1581,6 +1598,11 @@ export const BackendsPage: React.FC = () => {
         subtitle="Create an isolated cryptographic namespace with a dedicated default storage backend"
       >
         <form onSubmit={handleCreateTenant} className="space-y-5">
+          {error && (
+            <div className="p-3 rounded-xl bg-red-500/10 border border-red-500/30 text-red-300 text-xs flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0" /> {error}
+            </div>
+          )}
           <div className="space-y-1.5">
             <label className="block text-xs font-medium text-slate-300">
               Tenant Name <span className="text-red-400">*</span>

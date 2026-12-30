@@ -183,6 +183,7 @@ func (h *Handler) applyLocalSeal() {
 	for i := range h.masterMaterial {
 		h.masterMaterial[i] = 0
 	}
+	h.masterMaterial = nil
 }
 
 func (h *Handler) applyLocalUnseal(masterMaterial []byte) error {
@@ -203,7 +204,9 @@ func (h *Handler) applyLocalUnseal(masterMaterial []byte) error {
 			}
 		}
 		if t, ok := h.CryptoOps.(*crypt.Tink); ok {
-			_ = t.UnsealFromKeyset(masterMaterial)
+			if err := t.UnsealFromKeyset(masterMaterial); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -272,10 +275,19 @@ func (h *Handler) InitShamirHandler(w http.ResponseWriter, r *http.Request) {
 		hexShares[i] = hex.EncodeToString(s)
 	}
 
+	vaultSeal.mu.Lock()
+	if vaultSeal.shamirInitialized {
+		vaultSeal.mu.Unlock()
+		http.Error(w, "Shamir barrier is already initialized; unseal with existing shares rather than re-initializing", http.StatusConflict)
+		return
+	}
+	barrierMat := make([]byte, len(h.masterMaterial))
+	copy(barrierMat, h.masterMaterial)
+	vaultSeal.mu.Unlock()
+
 	// Cryptographically wrap the active barrier master material under the Shamir KEK.
 	// In Zero-Disk-Key mode, no master.key exists on disk — generate a fresh Tink master
 	// keyset purely in RAM, wrap it under the Shamir KEK, and unseal in memory.
-	barrierMat := h.masterMaterial
 	if len(barrierMat) == 0 {
 		genMat, genErr := crypt.GenerateMasterKeysetBytes()
 		if genErr != nil {
@@ -289,12 +301,13 @@ func (h *Handler) InitShamirHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failed to wrap barrier key: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
+	vaultSeal.mu.Lock()
 	if err := h.applyLocalUnseal(barrierMat); err != nil {
+		vaultSeal.mu.Unlock()
 		http.Error(w, "failed to initialize in-memory barrier: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
 
-	vaultSeal.mu.Lock()
 	vaultSeal.shamirInitialized = true
 	vaultSeal.sharesTotal = req.Shares
 	vaultSeal.sharesThreshold = req.Threshold

@@ -6,8 +6,8 @@
   {{- if or (empty .Values.postgres.password) (eq .Values.postgres.password "mysecretpassword") (eq .Values.postgres.password "postgres") (eq .Values.postgres.password "password") }}
     {{- fail "SECURITY ERROR: Refusing to render Helm chart in production mode with default postgres.password. Pass --set postgres.password=<strong-password> (or --set env=development for local dev)." }}
   {{- end }}
-  {{- if and (gt (int .Values.replicaCount) 1) (empty .Values.masterKey) (empty .Values.existingMasterKeySecret) }}
-    {{- fail "HA ERROR: replicaCount > 1 requires a shared master.key across all pods. Pass --set existingMasterKeySecret=cryptkeeper-master-key or --set-file masterKey=master.key." }}
+  {{- if and (gt (int .Values.replicaCount) 1) (not .Values.zeroDiskKey) (empty .Values.masterKey) (empty .Values.existingMasterKeySecret) }}
+    {{- fail "HA ERROR: replicaCount > 1 requires a shared master.key across all pods (or --set zeroDiskKey=true). Pass --set existingMasterKeySecret=cryptkeeper-master-key or --set-file masterKey=master.key." }}
   {{- end }}
 {{- end }}
 apiVersion: v1
@@ -58,7 +58,7 @@ data:
       port: {{ .Values.postgres.port }}
       user: {{ .Values.postgres.user | quote }}
       name: {{ .Values.postgres.database | quote }}
-      sslmode: "disable"
+      sslmode: {{ default (ternary "disable" "require" .Values.postgres.bundled) .Values.postgres.sslMode | quote }}
 {{- if and (eq .Values.wal.storage "pvc") (empty .Values.wal.existingClaim) }}
 ---
 apiVersion: v1
@@ -121,6 +121,34 @@ spec:
                 secretKeyRef:
                   name: {{ include "cryptkeeper.fullname" . }}-secrets
                   key: DB_PASSWORD
+            {{- if .Values.zeroDiskKey }}
+            - name: CRYPTKEEPER_ZERO_DISK_KEY
+              value: "true"
+            {{- end }}
+            {{- if .Values.wal.failClosed }}
+            - name: WAL_FAIL_CLOSED
+              value: "true"
+            {{- end }}
+            {{- if .Values.wal.anchorFile }}
+            - name: WAL_ANCHOR_FILE
+              value: {{ .Values.wal.anchorFile | quote }}
+            {{- end }}
+            {{- if .Values.wal.anchorWebhookUrl }}
+            - name: WAL_ANCHOR_WEBHOOK_URL
+              value: {{ .Values.wal.anchorWebhookUrl | quote }}
+            {{- end }}
+            {{- if and .Values.kmip .Values.kmip.tlsMode }}
+            - name: KMIP_TLS_MODE
+              value: {{ .Values.kmip.tlsMode | quote }}
+            {{- end }}
+            {{- if and .Values.kmip .Values.kmip.serverSans }}
+            - name: KMIP_SERVER_SANS
+              value: {{ .Values.kmip.serverSans | quote }}
+            {{- end }}
+            {{- range $k, $v := .Values.extraEnv }}
+            - name: {{ $k }}
+              value: {{ $v | quote }}
+            {{- end }}
           livenessProbe:
             httpGet:
               path: /healthz

@@ -249,9 +249,17 @@ func (r *Registry) RegisterFromConfig(id, name string, typ BackendType, desc, te
 	var err error
 	switch typ {
 	case TypeMemory, TypePostgres:
-		prov, err = NewLocalProvider(info, r.barrierKey)
+		r.mu.RLock()
+		bk := make([]byte, len(r.barrierKey))
+		copy(bk, r.barrierKey)
+		r.mu.RUnlock()
+		prov, err = NewLocalProvider(info, bk)
 	case TypeSoftHSM:
-		prov, err = NewSoftHSMProvider(info, cfg, r.barrierKey)
+		r.mu.RLock()
+		bk := make([]byte, len(r.barrierKey))
+		copy(bk, r.barrierKey)
+		r.mu.RUnlock()
+		prov, err = NewSoftHSMProvider(info, cfg, bk)
 	case TypeAWSKMS:
 		prov, err = NewAWSKMSProvider(info, cfg)
 	case TypeAzureKMS, TypeAzureHSM:
@@ -318,4 +326,44 @@ func (r *Registry) TestHealth(ctx context.Context, id string) (bool, string) {
 		return false, err.Error()
 	}
 	return true, "Healthy"
+}
+
+type barrierSealable interface {
+	Seal()
+	UpdateBarrierKey(newKey []byte) error
+}
+
+// Seal zeroes the registry's barrier key and seals all local/fallback providers.
+func (r *Registry) Seal() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for i := range r.barrierKey {
+		r.barrierKey[i] = 0
+	}
+	for _, p := range r.providers {
+		if s, ok := p.(barrierSealable); ok {
+			s.Seal()
+		}
+	}
+}
+
+// UpdateBarrierKey restores the 32-byte barrier key across the registry and all local/fallback providers.
+func (r *Registry) UpdateBarrierKey(newKey []byte) error {
+	if len(newKey) != 32 {
+		return errors.New("backends: barrier key must be 32 bytes")
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.barrierKey) != 32 {
+		r.barrierKey = make([]byte, 32)
+	}
+	copy(r.barrierKey, newKey)
+	for _, p := range r.providers {
+		if s, ok := p.(barrierSealable); ok {
+			if err := s.UpdateBarrierKey(newKey); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
