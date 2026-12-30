@@ -1,0 +1,166 @@
+name: Release & Supply Chain
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v2.0.0)"
+        required: true
+        default: "v2.0.0"
+
+permissions:
+  contents: write
+  packages: write
+  id-token: write
+
+env:
+  REGISTRY: ghcr.io
+
+jobs:
+  release-binaries:
+    name: Build, Sign & Publish Binaries + SBOM
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26"
+          cache: true
+
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@v3
+
+      - name: Install Syft (CycloneDX SBOM)
+        uses: anchore/sbom-action/download-syft@v0
+
+      - name: Resolve version tag
+        id: meta
+        run: |
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Cross-compile server, CLI & agent binaries
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          mkdir -p dist
+          for target in "linux/amd64" "linux/arm64" "darwin/amd64" "darwin/arm64" "windows/amd64"; do
+            GOOS="${target%/*}"
+            GOARCH="${target#*/}"
+            EXT=""
+            if [ "$GOOS" = "windows" ]; then EXT=".exe"; fi
+
+            for bin in "cryptkeeper:./cmd/cryptkeeper" "cryptkeeper-cli:./cmd/cli" "cryptkeeper-agent:./cmd/agent"; do
+              NAME="${bin%%:*}"
+              PKG="${bin#*:}"
+              OUT="dist/${NAME}_${VERSION}_${GOOS}_${GOARCH}${EXT}"
+              echo "Building ${OUT}..."
+              CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" \
+                go build -trimpath -ldflags="-s -w" -o "$OUT" "$PKG"
+            done
+          done
+
+      - name: Generate CycloneDX SBOM & SHA-256 checksums
+        run: |
+          syft dir:. -o cyclonedx-json=dist/cryptkeeper-sbom.cdx.json
+          (cd dist && sha256sum * > checksums.txt)
+
+      - name: Sign checksums & SBOM with Cosign (keyless OIDC)
+        run: |
+          cosign sign-blob --yes \
+            --output-signature dist/checksums.txt.sig \
+            --output-certificate dist/checksums.txt.pem \
+            dist/checksums.txt
+          cosign sign-blob --yes \
+            --output-signature dist/cryptkeeper-sbom.cdx.json.sig \
+            --output-certificate dist/cryptkeeper-sbom.cdx.json.pem \
+            dist/cryptkeeper-sbom.cdx.json
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          generate_release_notes: true
+          files: dist/*
+
+  release-containers:
+    name: Build & Sign Multi-Arch GHCR Images
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - name: cryptkeeper-server
+            context: .
+            dockerfile: Dockerfile
+          - name: cryptkeeper-ui
+            context: ./cryptkeeper-ui
+            dockerfile: ./cryptkeeper-ui/Dockerfile
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@v3
+
+      - name: Extract image metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ github.repository_owner }}/${{ matrix.name }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest
+
+      - name: Build and push multi-arch image
+        id: push
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.dockerfile }}
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          sbom: true
+          provenance: true
+
+      - name: Sign container image digest with Cosign
+        run: |
+          cosign sign --yes \
+            "${{ env.REGISTRY }}/${{ github.repository_owner }}/${{ matrix.name }}@${{ steps.push.outputs.digest }}"
+
+  release-helm-oci:
+    name: Publish OCI Helm Chart to GHCR
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: azure/setup-helm@v4
+
+      - name: Log in to GHCR OCI Registry
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | helm registry login ghcr.io \
+            --username "${{ github.actor }}" --password-stdin
+
+      - name: Lint, package & push OCI Helm chart
+        run: |
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          VER="${TAG#v}"
+          helm lint ./charts/cryptkeeper
+          helm package ./charts/cryptkeeper --version "$VER" --app-version "$VER" -d /tmp/charts
+          helm push "/tmp/charts/cryptkeeper-${VER}.tgz" "oci://ghcr.io/${{ github.repository_owner }}/charts"

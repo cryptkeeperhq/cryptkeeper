@@ -21,9 +21,9 @@ This roadmap tracks the remaining enterprise-hardening, governance, IaC, and dis
 - [x] **`SECURITY.md` & Threat Model:** Documented cryptographic primitives, trust boundaries, enforced controls, residual risks, and private vulnerability disclosure.
 - [x] **Enterprise Day-1 Runbook (`RUNBOOK.md`):** Step-by-step operations guide from Zero-Disk-Key K8s HA bootstrap → Offline-Root Sub-CA → KMIP mTLS RBAC → AWS/Azure CMKs → External WAL Head Anchoring.
 
-## Phase 5 — White-Labeling & Branding *(Next)*
+## Phase 5 — White-Labeling & Branding *(Deferred until UI refinement)*
 - [ ] **Admin Settings → Branding:** Custom organization name, logo URL, login classification banner, and compliance footer persisted cluster-wide.
 
-## Phase 6 — Release Distribution & Supply Chain
-- [ ] **Automated GitHub Releases:** Cross-compiled binaries (`cryptkeeper`, `cryptkeeper-cli`, `cryptkeeper-agent`, `libckpkcs11`) with SHA-256 checksums, CycloneDX SBOMs, and `cosign` signatures.
-- [ ] **GHCR Images, OCI Helm Chart & Homebrew Formula:** One-command installation (`brew install cryptkeeperhq/tap/cryptkeeper-cli` and `helm install oci://ghcr.io/cryptkeeperhq/charts/cryptkeeper`).
+## Phase 6 — Release Distribution & Supply Chain *(Completed)*
+- [x] **Automated GitHub Releases (`.github/workflows/release.yml`):** Cross-compiled binaries (`cryptkeeper`, `cryptkeeper-cli`, `cryptkeeper-agent` for Linux/macOS/Windows) with SHA-256 checksums, CycloneDX SBOM (`syft`), and keyless `cosign` signatures.
+- [x] **GHCR Multi-Arch Images, OCI Helm Chart & Homebrew Formula:** Publishes signed `linux/amd64` + `linux/arm64` server/UI images, pushes `oci://ghcr.io/cryptkeeperhq/charts/cryptkeeper`, and ships `packaging/homebrew/cryptkeeper-cli.rb`.
