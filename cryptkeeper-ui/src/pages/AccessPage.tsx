@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { api } from '../api';
 import { ManagedKey, RoleBinding, RoleSpec, SecretPath, ServiceToken, TenantItem, UserItem } from '../types';
+import { SectionRail } from '../components/SectionRail';
 
 const ACTION_OPTIONS: Record<string, string[]> = {
   secret: ['list', 'read', 'create', 'update', 'delete'],
@@ -343,29 +344,27 @@ export const AccessPage: React.FC = () => {
         </div>
       )}
 
-      {/* Tabs */}
-      <div className="flex flex-wrap gap-2 border-b border-slate-800 pb-3">
-        {[
-          { id: 'rbac', label: `Role Bindings (${bindings.length})`, icon: ShieldCheck },
-          { id: 'tokens', label: `API Tokens (${tokens.length})`, icon: KeySquare },
-          { id: 'users', label: `Users (${users.length})`, icon: Users },
-          { id: 'oidc', label: `OIDC / SSO (${oidcList.length})`, icon: Globe },
-          { id: 'quorum', label: `Quorum Approvals (${quorumReqs.filter((q) => q.status === 'pending').length})`, icon: Scale },
-          { id: 'security', label: 'Shamir Seal & Alerts', icon: Lock },
-        ].map(({ id, label, icon: Icon }) => (
-          <button
-            key={id}
-            onClick={() => setTab(id as typeof tab)}
-            className={`px-3.5 py-2 rounded-lg text-xs font-medium flex items-center gap-2 transition ${
-              tab === id
-                ? 'bg-indigo-600 text-white'
-                : 'bg-slate-900 text-slate-400 hover:text-white border border-slate-800'
-            }`}
-          >
-            <Icon className="w-3.5 h-3.5" /> {label}
-          </button>
-        ))}
-      </div>
+      <SectionRail
+        activeId={tab}
+        onSelect={(id) => setTab(id as typeof tab)}
+        groups={[
+          {
+            label: 'Identity & Access',
+            items: [
+              { id: 'rbac', label: 'Role Bindings', icon: ShieldCheck, count: bindings.length },
+              { id: 'tokens', label: 'API Tokens', icon: KeySquare, count: tokens.length },
+              { id: 'users', label: 'Users', icon: Users, count: users.length },
+            ],
+          },
+          {
+            label: 'Governance & Barrier',
+            items: [
+              { id: 'quorum', label: 'Quorum Approvals', icon: Scale, count: quorumReqs.filter((q) => q.status === 'pending').length },
+              { id: 'security', label: 'Shamir Seal & Alerts', icon: Lock },
+            ],
+          },
+        ]}
+      >
 
       {/* RBAC Tab */}
       {tab === 'rbac' && (
@@ -967,6 +966,7 @@ export const AccessPage: React.FC = () => {
           </div>
         </div>
       )}
+      </SectionRail>
     </div>
   );
 };

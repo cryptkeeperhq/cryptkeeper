@@ -13,6 +13,7 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { api, getToken } from '../api';
+import { SectionRail } from '../components/SectionRail';
 
 interface CMDBAsset {
   asset_id: string;
@@ -191,40 +192,32 @@ export const IntegrationsPage: React.FC = () => {
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h2 className="text-xl font-semibold text-white">Enterprise Integrations &amp; Compliance</h2>
-          <p className="text-sm text-slate-400 mt-0.5">
-            CMDB asset inventory API, CycloneDX 1.6 CBOM, HMAC-SHA256 workflow webhooks, and OCSF / CEF SIEM streaming
-          </p>
-        </div>
-        <div className="flex gap-1 bg-slate-900 p-1 rounded-xl border border-slate-800 text-xs">
-          <button
-            onClick={() => setSubTab('cmdb')}
-            className={`px-3 py-1.5 rounded-lg font-medium flex items-center gap-1.5 transition ${
-              subTab === 'cmdb' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'
-            }`}
-          >
-            <Database className="w-3.5 h-3.5" /> CMDB &amp; CBOM
-          </button>
-          <button
-            onClick={() => setSubTab('webhooks')}
-            className={`px-3 py-1.5 rounded-lg font-medium flex items-center gap-1.5 transition ${
-              subTab === 'webhooks' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'
-            }`}
-          >
-            <Webhook className="w-3.5 h-3.5" /> Event Webhooks ({subs.length})
-          </button>
-          <button
-            onClick={() => setSubTab('siem')}
-            className={`px-3 py-1.5 rounded-lg font-medium flex items-center gap-1.5 transition ${
-              subTab === 'siem' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'
-            }`}
-          >
-            <Radio className="w-3.5 h-3.5" /> SIEM (OCSF / CEF)
-          </button>
-        </div>
+      <div>
+        <h2 className="text-xl font-semibold text-white">Enterprise Integrations &amp; Compliance</h2>
+        <p className="text-sm text-slate-400 mt-0.5">
+          CMDB asset inventory API, CycloneDX 1.6 CBOM, HMAC-SHA256 workflow webhooks, and OCSF / CEF SIEM streaming
+        </p>
       </div>
+
+      <SectionRail
+        activeId={subTab}
+        onSelect={(id) => setSubTab(id as typeof subTab)}
+        groups={[
+          {
+            label: 'Compliance',
+            items: [
+              { id: 'cmdb', label: 'CMDB & CBOM', icon: Database, count: assets.length },
+            ],
+          },
+          {
+            label: 'Streaming & Events',
+            items: [
+              { id: 'webhooks', label: 'Event Webhooks', icon: Webhook, count: subs.length },
+              { id: 'siem', label: 'SIEM (OCSF / CEF)', icon: Radio },
+            ],
+          },
+        ]}
+      >
 
       {error && (
         <div className="p-3 rounded-xl bg-red-500/10 border border-red-500/30 text-xs text-red-400 flex items-center gap-2">
@@ -600,6 +593,7 @@ export const IntegrationsPage: React.FC = () => {
           </div>
         </div>
       )}
+      </SectionRail>
     </div>
   );
 };

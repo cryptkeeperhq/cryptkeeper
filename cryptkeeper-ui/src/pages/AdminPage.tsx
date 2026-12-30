@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import { api } from '../api';
 import { RoleSpec } from '../types';
+import { SectionRail } from '../components/SectionRail';
 
 interface AdminFeatures {
   transform: boolean;
@@ -150,26 +151,25 @@ export const AdminPage: React.FC = () => {
         </div>
       )}
 
-      {/* Tabs */}
-      <div className="flex flex-wrap gap-2 border-b border-slate-800 pb-3">
-        {[
-          { id: 'modules', label: 'Modules & Policies', icon: SlidersHorizontal },
-          { id: 'policies', label: 'Crypto Policies', icon: ShieldCheck },
-          { id: 'sso', label: `OIDC / SSO (${oidcList.length})`, icon: Globe },
-        ].map(({ id, label, icon: Icon }) => (
-          <button
-            key={id}
-            onClick={() => setTab(id as typeof tab)}
-            className={`px-3.5 py-2 rounded-lg text-xs font-medium flex items-center gap-2 transition ${
-              tab === id
-                ? 'bg-indigo-600 text-white'
-                : 'bg-slate-900 text-slate-400 hover:text-white border border-slate-800'
-            }`}
-          >
-            <Icon className="w-3.5 h-3.5" /> {label}
-          </button>
-        ))}
-      </div>
+      <SectionRail
+        activeId={tab}
+        onSelect={(id) => setTab(id as typeof tab)}
+        groups={[
+          {
+            label: 'Platform',
+            items: [
+              { id: 'modules', label: 'Modules & Features', icon: SlidersHorizontal },
+              { id: 'policies', label: 'Crypto Policies', icon: ShieldCheck },
+            ],
+          },
+          {
+            label: 'Identity',
+            items: [
+              { id: 'sso', label: 'OIDC / SSO', icon: Globe, count: oidcList.length },
+            ],
+          },
+        ]}
+      >
 
       {tab === 'modules' && (
         <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-5 space-y-4">
@@ -420,6 +420,7 @@ export const AdminPage: React.FC = () => {
           </div>
         </div>
       )}
+      </SectionRail>
     </div>
   );
 };

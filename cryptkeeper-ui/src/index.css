@@ -95,6 +95,22 @@ html.light .ck-nav-item:not(.ck-nav-item-active):hover {
   color: #101828 !important;
 }
 
+/* Clerk-inspired secondary left sub-navigation rail inside settings & governance pages */
+.ck-subnav-item-active {
+  background-color: rgba(30, 41, 59, 0.85);
+  color: #f8fafc;
+  font-weight: 500;
+}
+html.light .ck-subnav-item-active {
+  background-color: #f1f5f9 !important;
+  color: #0f172a !important;
+  font-weight: 500;
+}
+html.light .ck-subnav-item:not(.ck-subnav-item-active):hover {
+  background-color: #f8fafc !important;
+  color: #0f172a !important;
+}
+
 /* Crisp Editorial Light Mode Palette (matching vdplabs.dev/projects/cryptkeeper) */
 html.light body,
 html.light .bg-slate-950 {
