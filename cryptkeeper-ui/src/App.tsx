@@ -90,6 +90,16 @@ export default function App() {
   });
   const [paletteOpen, setPaletteOpen] = useState<boolean>(false);
   const [sealed, setSealed] = useState<boolean>(false);
+  const [features, setFeatures] = useState<Record<string, boolean>>({
+    transform: true,
+    sync: true,
+    pki: true,
+    acme: true,
+    kmip: true,
+    webhooks: true,
+    siem: true,
+    quorum_destroy: true,
+  });
   const [cliAuthReq, setCliAuthReq] = useState<PendingCLIAuth | null>(() => extractCLIAuthFromLocation());
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
   const [theme, setTheme] = useState<'dark' | 'light'>(() => {
@@ -169,7 +179,17 @@ export default function App() {
       .get<{ sealed: boolean }>('/admin/seal/status')
       .then((s) => setSealed(!!s?.sealed))
       .catch(() => {});
+    api
+      .get<Record<string, boolean>>('/admin/features')
+      .then((f) => {
+        if (f) setFeatures(f);
+      })
+      .catch(() => {});
 
+    const onFeaturesUpdated = (e: Event) => {
+      const detail = (e as CustomEvent<Record<string, boolean>>).detail;
+      if (detail) setFeatures(detail);
+    };
     const onUnauth = () => setAuthed(false);
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
@@ -177,9 +197,11 @@ export default function App() {
         setPaletteOpen((v) => !v);
       }
     };
+    window.addEventListener('ck:features-updated', onFeaturesUpdated);
     window.addEventListener('ck:unauthorized', onUnauth);
     window.addEventListener('keydown', onKeyDown);
     return () => {
+      window.removeEventListener('ck:features-updated', onFeaturesUpdated);
       window.removeEventListener('ck:unauthorized', onUnauth);
       window.removeEventListener('keydown', onKeyDown);
     };
@@ -296,7 +318,14 @@ export default function App() {
                 </button>
                 {!isCollapsed && (
                   <div className="space-y-0.5 pt-0.5">
-                    {group.items.map(({ id, label, icon: Icon }) => (
+                    {group.items
+                      .filter(({ id }) => {
+                        if (id === 'transform' && features.transform === false) return false;
+                        if (id === 'pki' && features.pki === false) return false;
+                        if (id === 'kmip' && features.kmip === false) return false;
+                        return true;
+                      })
+                      .map(({ id, label, icon: Icon }) => (
                       <button
                         key={id}
                         onClick={() => setTab(id)}

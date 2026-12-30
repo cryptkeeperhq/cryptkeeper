@@ -270,11 +270,50 @@ func (m *MemoryStore) ListCertificates(intermediateID string) ([]models.IssuedCe
 	return out, nil
 }
 
+// ErrSealed is returned when the PKI barrier key has been wiped via Seal().
+var ErrSealed = errors.New("pki: barrier is sealed")
+
 // Service manages Intermediate CAs (signed externally) and end-entity X.509 issuance & CRLs.
 type Service struct {
 	store      Store
 	wal        *wal.WAL
+	barrierMu  sync.RWMutex
 	barrierKey []byte
+	sealed     bool
+}
+
+func (s *Service) Seal() {
+	s.barrierMu.Lock()
+	defer s.barrierMu.Unlock()
+	for i := range s.barrierKey {
+		s.barrierKey[i] = 0
+	}
+	s.sealed = true
+}
+
+func (s *Service) Unseal(newBarrierKey []byte) error {
+	if len(newBarrierKey) != 32 {
+		return fmt.Errorf("pki: barrier key must be 32 bytes")
+	}
+	s.barrierMu.Lock()
+	defer s.barrierMu.Unlock()
+	if len(s.barrierKey) != 32 {
+		s.barrierKey = make([]byte, 32)
+	}
+	copy(s.barrierKey, newBarrierKey)
+	s.sealed = false
+	return nil
+}
+
+func (s *Service) currentBarrierKey() ([]byte, error) {
+	s.barrierMu.RLock()
+	defer s.barrierMu.RUnlock()
+	if s.sealed || len(s.barrierKey) != 32 {
+		return nil, ErrSealed
+	}
+	cp := make([]byte, 32)
+	copy(cp, s.barrierKey)
+	return cp, nil
 }
 
 func DerivePKIBarrierKey(masterMaterial []byte) []byte {
@@ -294,7 +333,11 @@ func NewService(store Store, w *wal.WAL, barrierKey []byte) (*Service, error) {
 }
 
 func (s *Service) sealKey(privDER []byte, aad string) ([]byte, error) {
-	block, err := aes.NewCipher(s.barrierKey)
+	bk, err := s.currentBarrierKey()
+	if err != nil {
+		return nil, err
+	}
+	block, err := aes.NewCipher(bk)
 	if err != nil {
 		return nil, err
 	}
@@ -310,7 +353,11 @@ func (s *Service) sealKey(privDER []byte, aad string) ([]byte, error) {
 }
 
 func (s *Service) unsealKey(enc []byte, aad string) (crypto.Signer, error) {
-	block, err := aes.NewCipher(s.barrierKey)
+	bk, err := s.currentBarrierKey()
+	if err != nil {
+		return nil, err
+	}
+	block, err := aes.NewCipher(bk)
 	if err != nil {
 		return nil, err
 	}

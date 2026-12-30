@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"log"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/cryptkeeperhq/cryptkeeper/internal/models"
@@ -19,15 +20,26 @@ func (h *Handler) RegisterUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	user.Username = strings.TrimSpace(user.Username)
 	if user.Username == "" || user.Password == "" {
 		http.Error(w, "username and password are required", http.StatusBadRequest)
 		return
 	}
 
-	// In production mode, disable public self-registration once an initial user exists.
 	existingUsers, _ := h.DB.Model((*models.User)(nil)).Count()
+	// In production mode, disable public self-registration once an initial user exists.
 	if h.Config.IsProduction() && existingUsers > 0 {
 		http.Error(w, "Self-registration is disabled in production; contact an administrator", http.StatusForbidden)
+		return
+	}
+	// Never allow public self-registration to claim a reserved admin account once users exist.
+	if existingUsers > 0 && strings.EqualFold(user.Username, "admin") {
+		http.Error(w, "Reserved username cannot be self-registered", http.StatusForbidden)
+		return
+	}
+	// Enforce unique usernames.
+	if dup, err := h.DB.Model((*models.User)(nil)).Where("LOWER(username) = LOWER(?)", user.Username).Count(); err == nil && dup > 0 {
+		http.Error(w, "username already exists", http.StatusConflict)
 		return
 	}
 
@@ -38,10 +50,14 @@ func (h *Handler) RegisterUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	user.Password = string(hashedPassword)
-	user.CreatedAt = time.Now()
+	user.CreatedAt = time.Now().UTC()
 
 	_, err = h.DB.Model(&user).Insert()
 	if err != nil {
+		if strings.Contains(err.Error(), "23505") {
+			http.Error(w, "username already exists", http.StatusConflict)
+			return
+		}
 		http.Error(w, "Failed to create user", http.StatusInternalServerError)
 		return
 	}
@@ -77,7 +93,7 @@ func (h *Handler) AuthenticateUser(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var user models.User
-	err := h.DB.Model(&user).Where("username = ?", creds.Username).Select()
+	err := h.DB.Model(&user).Where("username = ?", creds.Username).First()
 	if err != nil {
 		http.Error(w, "Invalid credentials", http.StatusUnauthorized)
 		return
@@ -115,43 +131,5 @@ func (h *Handler) AuthenticateUser(w http.ResponseWriter, r *http.Request) {
 		"name":     user.Name,
 		"id":       user.ID,
 		"roles":    []string{},
-	})
-}
-
-func (h *Handler) AuthenticateAppRole(w http.ResponseWriter, r *http.Request) {
-	var req models.AppRole
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-
-	var appRole models.AppRole
-	err := h.DB.Model(&appRole).Where("role_id = ? AND secret_id = ?", req.RoleID, req.SecretID).Select()
-	if err != nil {
-		http.Error(w, "Invalid app role ID or secret", http.StatusUnauthorized)
-		return
-	}
-
-	expirationTime := time.Now().Add(24 * time.Hour)
-	claims := &models.Claims{
-		AuthType: "approle",
-		UserID:   appRole.ID,
-		Username: appRole.RoleID,
-		RegisteredClaims: jwt.RegisteredClaims{
-			ExpiresAt: jwt.NewNumericDate(expirationTime),
-			IssuedAt:  jwt.NewNumericDate(time.Now()),
-		},
-	}
-
-	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
-	tokenString, err := token.SignedString(h.JWTKey)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]interface{}{
-		"token": tokenString,
 	})
 }

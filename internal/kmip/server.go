@@ -29,6 +29,12 @@ type ServerConfig struct {
 	TLSConfig        *tls.Config // Optional pre-built TLS config (useful for tests)
 	RequireClient    bool
 	VerifyClientCert func(rawCerts [][]byte, extraRoots *x509.CertPool) error
+	// Authorize enforces deny-by-default RBAC for every KMIP operation (clientCN, kmsAction, keyName).
+	Authorize func(clientCN, action, resource string) error
+	// IsSealed returns true when the CryptKeeper barrier is sealed.
+	IsSealed func() bool
+	// IsEnabled returns false when the KMIP module is globally disabled via Admin Plane.
+	IsEnabled func() bool
 }
 
 // OperationLog records a recent KMIP operation for observability in the console.
@@ -522,7 +528,65 @@ func extractAlgAndName(payload Item) (alg string, name string) {
 	return m.Algorithm, m.Name
 }
 
+func kmipOpToKMSAction(op uint32) (action string, needsAuth bool) {
+	switch op {
+	case OpDiscoverVersions, OpQuery:
+		return "", false
+	case OpCreate, OpCreateKeyPair, OpRegister:
+		return "create", true
+	case OpLocate:
+		return "list", true
+	case OpGet, OpGetAttributes, OpGetAttributeList:
+		return "read", true
+	case OpEncrypt:
+		return "encrypt", true
+	case OpDecrypt:
+		return "decrypt", true
+	case OpSign, OpMAC:
+		return "sign", true
+	case OpSignatureVerify:
+		return "verify", true
+	case OpRekey:
+		return "rotate", true
+	case OpActivate, OpRevoke:
+		return "update", true
+	case OpDestroy:
+		return "delete", true
+	default:
+		return "admin", true
+	}
+}
+
 func (s *Server) dispatchOp(clientID string, op uint32, payload Item) Item {
+	if s.cfg.IsEnabled != nil && !s.cfg.IsEnabled() {
+		s.recordOp(clientID, fmt.Sprintf("Op(0x%x)", op), "", "Disabled")
+		return errBatchItem(op, ReasonPermissionDenied, "KMIP module is disabled by administrator")
+	}
+	if op != OpDiscoverVersions && op != OpQuery {
+		if (s.cfg.IsSealed != nil && s.cfg.IsSealed()) || (s.kms != nil && s.kms.IsSealed()) {
+			s.recordOp(clientID, fmt.Sprintf("Op(0x%x)", op), "", "Sealed")
+			return errBatchItem(op, ReasonPermissionDenied, "CryptKeeper is sealed")
+		}
+		if s.cfg.Authorize != nil {
+			if action, needsAuth := kmipOpToKMSAction(op); needsAuth {
+				resource := "*"
+				if uid, ok := payload.Find(TagUniqueIdentifier); ok && uid.StrVal != "" {
+					resource = uid.StrVal
+					if s.kms != nil {
+						if k, err := s.kms.GetKey(uid.StrVal); err == nil && k != nil && k.Name != "" {
+							resource = k.Name
+						}
+					}
+				} else if meta := extractTemplateMeta(payload); meta.Name != "" {
+					resource = meta.Name
+				}
+				if err := s.cfg.Authorize(clientID, action, resource); err != nil {
+					s.recordOp(clientID, fmt.Sprintf("Op(0x%x)", op), resource, "Denied")
+					return errBatchItem(op, ReasonPermissionDenied, err.Error())
+				}
+			}
+		}
+	}
 	switch op {
 	case OpDiscoverVersions:
 		s.recordOp(clientID, "DiscoverVersions", "", "Success")

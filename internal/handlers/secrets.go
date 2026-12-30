@@ -293,6 +293,16 @@ func (h *Handler) RestoreDeletedSecret(w http.ResponseWriter, r *http.Request) {
 	pathID := vars["pathID"]
 	secretID := vars["secretID"]
 
+	var p models.Path
+	if err := h.DB.Model(&p).Where("id = ?", pathID).First(); err != nil {
+		http.Error(w, "Path not found", http.StatusNotFound)
+		return
+	}
+	if !h.hasResourcePermission(actorFromRequest(r), "secret", AccessLevelDelete, p.Path) {
+		http.Error(w, "Access denied by RBAC policy for namespace "+p.Path, http.StatusForbidden)
+		return
+	}
+
 	idStr := r.URL.Query().Get("id")
 	if idStr == "" {
 		http.Error(w, "ID is required", http.StatusBadRequest)
@@ -391,6 +401,15 @@ func (h *Handler) GetSecret(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	var p models.Path
+	if err := h.DB.Model(&p).Where("id = ?", secret.PathID).First(); err != nil {
+		http.Error(w, "Path not found", http.StatusNotFound)
+		return
+	}
+	if !h.hasResourcePermission(actorFromRequest(r), "secret", AccessLevelRead, p.Path) {
+		http.Error(w, "Access denied by RBAC policy for namespace "+p.Path, http.StatusForbidden)
+		return
+	}
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(dtoSecret(secret))
@@ -406,7 +425,6 @@ func (h *Handler) getSecretValue(secret *models.Secret) (string, error) {
 
 	// Decrypt the path key
 	decryptedPathKeyHandle, err := h.CryptoOps.DecryptPathKey(pathDetails.KeyData)
-	fmt.Println(decryptedPathKeyHandle)
 	if err != nil {
 		return "", err
 	}

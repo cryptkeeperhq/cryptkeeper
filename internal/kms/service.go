@@ -19,9 +19,11 @@ import (
 )
 
 var (
-	ErrKeyNotFound  = errors.New("kms: key not found")
-	ErrKeyNotActive = errors.New("kms: key is not active")
-	ErrKeyDestroyed = errors.New("kms: key has been destroyed")
+	ErrKeyNotFound    = errors.New("kms: key not found")
+	ErrKeyNotActive   = errors.New("kms: key is not active")
+	ErrKeyDestroyed   = errors.New("kms: key has been destroyed")
+	ErrSealed         = errors.New("kms: barrier is sealed")
+	ErrQuorumRequired = errors.New("kms: dual-control quorum approval required to destroy key")
 )
 
 // Store abstracts key metadata & encrypted version persistence.
@@ -234,12 +236,64 @@ func (m *MemoryStore) WipeKeyMaterial(keyID string) error {
 
 // Service is the unified KMaaS + Post-Quantum Cryptography engine.
 type Service struct {
-	store         Store
-	memStore      *MemoryStore
-	registry      *backends.Registry
-	wal           *wal.WAL
-	barrierKey    []byte // 32-byte AES-256-GCM key protecting stored key material & backend credentials
-	onBackendMiss func() // Optional HA hook to reload backends from PostgreSQL on registry miss
+	store          Store
+	memStore       *MemoryStore
+	registry       *backends.Registry
+	wal            *wal.WAL
+	barrierMu      sync.RWMutex
+	barrierKey     []byte      // 32-byte AES-256-GCM key protecting stored key material & backend credentials
+	sealed         bool        // true when barrier key has been wiped from memory via Seal()
+	onBackendMiss  func()      // Optional HA hook to reload backends from PostgreSQL on registry miss
+	quorumEnforced func() bool // Optional policy hook requiring dual-control quorum for key destruction
+}
+
+// SetQuorumDestroyEnforced registers a policy check that blocks direct key destruction
+// (REST, KMIP, CLI) unless approved through dual-control quorum.
+func (s *Service) SetQuorumDestroyEnforced(fn func() bool) {
+	s.quorumEnforced = fn
+}
+
+// IsSealed reports whether the KMS barrier is currently sealed.
+func (s *Service) IsSealed() bool {
+	s.barrierMu.RLock()
+	defer s.barrierMu.RUnlock()
+	return s.sealed
+}
+
+// Seal zeroes the in-memory barrier key and blocks all cryptographic operations until Unseal().
+func (s *Service) Seal() {
+	s.barrierMu.Lock()
+	defer s.barrierMu.Unlock()
+	for i := range s.barrierKey {
+		s.barrierKey[i] = 0
+	}
+	s.sealed = true
+}
+
+// Unseal restores the 32-byte barrier key in memory and re-enables cryptographic operations.
+func (s *Service) Unseal(newBarrierKey []byte) error {
+	if len(newBarrierKey) != 32 {
+		return fmt.Errorf("kms: barrier key must be 32 bytes, got %d", len(newBarrierKey))
+	}
+	s.barrierMu.Lock()
+	defer s.barrierMu.Unlock()
+	if len(s.barrierKey) != 32 {
+		s.barrierKey = make([]byte, 32)
+	}
+	copy(s.barrierKey, newBarrierKey)
+	s.sealed = false
+	return nil
+}
+
+func (s *Service) currentBarrierKey() ([]byte, error) {
+	s.barrierMu.RLock()
+	defer s.barrierMu.RUnlock()
+	if s.sealed || len(s.barrierKey) != 32 {
+		return nil, ErrSealed
+	}
+	cp := make([]byte, 32)
+	copy(cp, s.barrierKey)
+	return cp, nil
 }
 
 // SetBackendSyncHook registers an HA reload callback invoked automatically whenever a
@@ -295,16 +349,24 @@ func (s *Service) Registry() *backends.Registry {
 
 // EncryptConfig encrypts sensitive backend config JSON using the barrier key.
 func (s *Service) EncryptConfig(cfg map[string]string) ([]byte, error) {
+	bk, err := s.currentBarrierKey()
+	if err != nil {
+		return nil, err
+	}
 	raw, err := json.Marshal(cfg)
 	if err != nil {
 		return nil, err
 	}
-	return encryptAESGCM(s.barrierKey, raw, []byte("cryptkeeper:backend-cfg:v1"))
+	return encryptAESGCM(bk, raw, []byte("cryptkeeper:backend-cfg:v1"))
 }
 
 // DecryptConfig decrypts sensitive backend config JSON using the barrier key.
 func (s *Service) DecryptConfig(enc []byte) (map[string]string, error) {
-	raw, err := decryptAESGCM(s.barrierKey, enc, []byte("cryptkeeper:backend-cfg:v1"))
+	bk, err := s.currentBarrierKey()
+	if err != nil {
+		return nil, err
+	}
+	raw, err := decryptAESGCM(bk, enc, []byte("cryptkeeper:backend-cfg:v1"))
 	if err != nil {
 		return nil, err
 	}
@@ -357,28 +419,39 @@ func (s *Service) appendWAL(op, resource, actor string, payload map[string]inter
 }
 
 func (s *Service) wrapMaterial(backendID, keyID string, version int, material []byte) ([]byte, error) {
+	bk, err := s.currentBarrierKey()
+	if err != nil {
+		return nil, err
+	}
 	aad := []byte(fmt.Sprintf("%s:v%d", keyID, version))
 	prov, err := s.getProvider(backendID)
 	if err != nil {
-		return encryptAESGCM(s.barrierKey, material, aad)
+		return encryptAESGCM(bk, material, aad)
 	}
 	return prov.WrapKEK(context.Background(), material, aad)
 }
 
 func (s *Service) unwrapMaterial(backendID, keyID string, version int, encrypted []byte) ([]byte, error) {
+	bk, err := s.currentBarrierKey()
+	if err != nil {
+		return nil, err
+	}
 	if len(encrypted) == 0 {
 		return nil, ErrKeyDestroyed
 	}
 	aad := []byte(fmt.Sprintf("%s:v%d", keyID, version))
 	prov, err := s.getProvider(backendID)
 	if err != nil {
-		return decryptAESGCM(s.barrierKey, encrypted, aad)
+		return decryptAESGCM(bk, encrypted, aad)
 	}
 	return prov.UnwrapKEK(context.Background(), encrypted, aad)
 }
 
 // CreateKey generates a new classical or PQC managed key, persists it via WAL + assigned Backend.
 func (s *Service) CreateKey(req CreateKeyRequest) (*models.ManagedKey, error) {
+	if s.IsSealed() {
+		return nil, ErrSealed
+	}
 	info, ok := lookupAlgorithm(req.Algorithm)
 	if !ok {
 		return nil, fmt.Errorf("kms: unsupported algorithm %q", req.Algorithm)
@@ -725,7 +798,27 @@ func (s *Service) RotateKey(idOrName, actor string) (*models.ManagedKey, error) 
 }
 
 // SetKeyState transitions a key between NIST/KMIP lifecycle states.
+// When dual-control quorum enforcement is enabled, direct transition to Destroyed
+// is rejected with ErrQuorumRequired across REST, KMIP, and CLI.
 func (s *Service) SetKeyState(idOrName string, newState models.KeyState, actor string) (*models.ManagedKey, error) {
+	return s.setKeyState(idOrName, newState, actor, false)
+}
+
+// DestroyKeyWithQuorum destroys a key after a second distinct administrator approves a quorum request.
+func (s *Service) DestroyKeyWithQuorum(idOrName, requester, approver string) (*models.ManagedKey, error) {
+	if requester == "" || approver == "" || requester == approver {
+		return nil, errors.New("kms: dual-control quorum requires two distinct administrators")
+	}
+	return s.setKeyState(idOrName, models.KeyStateDestroyed, fmt.Sprintf("quorum:%s+%s", requester, approver), true)
+}
+
+func (s *Service) setKeyState(idOrName string, newState models.KeyState, actor string, quorumApproved bool) (*models.ManagedKey, error) {
+	if s.IsSealed() {
+		return nil, ErrSealed
+	}
+	if newState == models.KeyStateDestroyed && !quorumApproved && s.quorumEnforced != nil && s.quorumEnforced() {
+		return nil, ErrQuorumRequired
+	}
 	key, st, err := s.findKeyAndStore(idOrName)
 	if err != nil {
 		return nil, err

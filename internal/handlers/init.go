@@ -37,20 +37,22 @@ const (
 )
 
 type Handler struct {
-	DB          *pg.DB
-	Config      config.Config
-	CryptoOps   crypt.CryptographicOperations
-	WAL         *wal.WAL
-	KMS         *kms.Service
-	PKI         *pki.Service
-	ACME        *pki.ACMEEngine
-	Transform   *transform.Service
-	SyncManager *sync.Manager
-	Cluster     cluster.Coordinator
-	KMIP        *kmip.Server
-	kmipCertMgr *kmipCertManager
-	Webhooks    *webhooks.Dispatcher
-	JWTKey      []byte
+	DB             *pg.DB
+	Config         config.Config
+	CryptoOps      crypt.CryptographicOperations
+	WAL            *wal.WAL
+	KMS            *kms.Service
+	PKI            *pki.Service
+	ACME           *pki.ACMEEngine
+	Transform      *transform.Service
+	SyncManager    *sync.Manager
+	Cluster        cluster.Coordinator
+	KMIP           *kmip.Server
+	kmipCertMgr    *kmipCertManager
+	Features       *FeatureManager
+	Webhooks       *webhooks.Dispatcher
+	JWTKey         []byte
+	masterMaterial []byte
 }
 
 func Init(config *config.Config) *Handler {
@@ -138,10 +140,49 @@ func Init(config *config.Config) *Handler {
 		}
 	})
 
+	// Initialize Admin Control Plane feature toggles (persisted in PostgreSQL + cluster-synced)
+	features := NewFeatureManager(db)
+	kmsSvc.SetQuorumDestroyEnforced(func() bool { return features.IsEnabled("quorum_destroy") })
+
+	// Enforce case-insensitive unique usernames at the DB level
+	_, _ = db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_lower ON users (LOWER(username))`)
+
 	// Initialize KMIP dynamic TLS certificate manager (hot-swaps on Sub-CA activation/changes)
 	kmipCertMgr := newKMIPCertManager(config, pkiSvc)
 
-	// Reload or remove custom KMS backends automatically when another node broadcasts a change
+	webhookDisp := webhooks.NewDispatcher(db)
+	if walLog != nil {
+		walLog.SetOnAppend(siem.GlobalStreamer.ForwardAsync)
+	}
+
+	// Initialize Event-Driven External Secrets Sync Manager (leader-only 5m reconciliation loop)
+	syncMgr := sync.NewManager(db, kmsSvc, cryptOps, walLog, config.Logger)
+	syncMgr.SetLeaderCheck(coord.IsLeader)
+
+	matCopy := make([]byte, len(masterMaterial))
+	copy(matCopy, masterMaterial)
+	h := &Handler{
+		DB:             db,
+		Config:         *config,
+		CryptoOps:      cryptOps,
+		WAL:            walLog,
+		KMS:            kmsSvc,
+		PKI:            pkiSvc,
+		ACME:           acmeEngine,
+		Transform:      transformSvc,
+		SyncManager:    syncMgr,
+		Cluster:        coord,
+		kmipCertMgr:    kmipCertMgr,
+		Features:       features,
+		Webhooks:       webhookDisp,
+		JWTKey:         []byte(config.Server.JWTKey),
+		masterMaterial: matCopy,
+	}
+
+	// Load persisted Shamir seal state (survives pod restarts)
+	initSealStore(db, h)
+
+	// Reload or remove custom KMS backends, features, PKI certs, and seal state when another node broadcasts a change
 	coord.Subscribe(func(ev cluster.Event) {
 		switch ev.Type {
 		case "backend_reload":
@@ -161,15 +202,17 @@ func Init(config *config.Config) *Handler {
 			kms.GlobalAlertManager.SetWebhookURL(ev.Resource)
 		case "pki_ca_changed":
 			kmipCertMgr.Invalidate()
+		case "features_updated":
+			features.Reload()
+		case "vault_sealed":
+			vaultSeal.mu.Lock()
+			vaultSeal.sealed = true
+			vaultSeal.mu.Unlock()
+			h.applyLocalSeal()
 		}
 	})
 
-	// Initialize Event-Driven External Secrets Sync Manager (leader-only 5m reconciliation loop)
-	syncMgr := sync.NewManager(db, kmsSvc, cryptOps, walLog, config.Logger)
-	syncMgr.SetLeaderCheck(coord.IsLeader)
-
-	// Initialize OASIS KMIP 1.4/2.1 Server (strict mTLS backed dynamically by CryptKeeper PKI Sub-CAs)
-	var kmipServer *kmip.Server
+	// Initialize OASIS KMIP 1.2–2.1 Server (strict mTLS + deny-by-default RBAC + seal & feature guards)
 	if config.KMIP.Enabled {
 		kmipCfg := kmip.ServerConfig{
 			Addr:             fmt.Sprintf("%s:%d", config.KMIP.Host, config.KMIP.Port),
@@ -179,17 +222,21 @@ func Init(config *config.Config) *Handler {
 			RequireClient:    config.KMIP.RequireClientCert,
 			VerifyClientCert: pkiSvc.VerifyClientCertChain,
 			TLSConfig:        buildKMIPTLSConfig(config, pkiSvc, kmipCertMgr),
+			IsSealed:         h.IsSealed,
+			IsEnabled:        func() bool { return features.IsEnabled("kmip") },
+			Authorize: func(clientCN, action, resource string) error {
+				if clientCN == "" {
+					return fmt.Errorf("kmip: client certificate CN required for authorization")
+				}
+				if !h.hasResourcePermission(clientCN, "kms", action, resource) {
+					return fmt.Errorf("kmip: client %q denied %s on %q by RBAC policy", clientCN, action, resource)
+				}
+				return nil
+			},
 		}
-		config.Logger.Info("KMIP server TLS configured with dynamic certificate hot-swap", "tls_mode", config.KMIP.TLSMode)
-		kmipServer = kmip.NewServer(kmipCfg, kmsSvc, walLog, config.Logger)
+		config.Logger.Info("KMIP server TLS configured with dynamic certificate hot-swap and RBAC", "tls_mode", config.KMIP.TLSMode)
+		h.KMIP = kmip.NewServer(kmipCfg, kmsSvc, walLog, config.Logger)
 	}
-
-	webhookDisp := webhooks.NewDispatcher(db)
-	if walLog != nil {
-		walLog.SetOnAppend(siem.GlobalStreamer.ForwardAsync)
-	}
-
-	h := &Handler{DB: db, Config: *config, CryptoOps: cryptOps, WAL: walLog, KMS: kmsSvc, PKI: pkiSvc, ACME: acmeEngine, Transform: transformSvc, SyncManager: syncMgr, Cluster: coord, KMIP: kmipServer, kmipCertMgr: kmipCertMgr, Webhooks: webhookDisp, JWTKey: []byte(config.Server.JWTKey)}
 
 	// Leader-Only Automated Key Rotation Scheduler (checks every 60s)
 	go func() {
@@ -266,18 +313,17 @@ func (h *Handler) NewHandler() *mux.Router {
 
 	// Built-in RFC 8555 ACME v2 Discovery (public); order/finalize require auth + pki:issue below
 	acmePublic := router.PathPrefix("/acme").Subrouter()
-	acmePublic.Handle("/directory", http.HandlerFunc(h.ACMEDirectory)).Methods("GET")
-	acmePublic.Handle("/new-nonce", http.HandlerFunc(h.ACMENewNonce)).Methods("HEAD", "GET")
+	acmePublic.Handle("/directory", h.RequireFeature("acme", http.HandlerFunc(h.ACMEDirectory))).Methods("GET")
+	acmePublic.Handle("/new-nonce", h.RequireFeature("acme", http.HandlerFunc(h.ACMENewNonce))).Methods("HEAD", "GET")
 
 	// Unauthenticated Routers
 	router.HandleFunc("/register", h.RegisterUser).Methods("POST")
 	router.HandleFunc("/auth/user", h.AuthenticateUser).Methods("POST")
-	router.HandleFunc("/auth/role", h.AuthenticateAppRole).Methods("POST")
 	router.HandleFunc("/auth/oidc/providers", h.ListPublicOIDCProviders).Methods("GET")
 	router.HandleFunc("/auth/oidc/{id}/login", h.StartOIDCLogin).Methods("GET")
 	router.HandleFunc("/auth/oidc/{id}/callback", h.OIDCCallback).Methods("GET")
 	router.HandleFunc("/auth/oidc/{id}/exchange", h.ExchangeOIDCToken).Methods("POST")
-	router.Handle("/access-shared-link/{linkID}", http.HandlerFunc(h.AccessSharedLink)).Methods("GET")
+	router.Handle("/access-shared-link/{linkID}", h.RequireUnsealed(http.HandlerFunc(h.AccessSharedLink))).Methods("GET")
 
 	// Authenticated Routers
 	authRouter := router.PathPrefix("").Subrouter()
@@ -285,12 +331,14 @@ func (h *Handler) NewHandler() *mux.Router {
 
 	// ACME v2 Authenticated Enrollment (prevents unauthenticated cert minting)
 	acmeAuth := authRouter.PathPrefix("/acme").Subrouter()
+	acmeAuth.Use(func(next http.Handler) http.Handler { return h.RequireFeature("acme", h.RequireUnsealed(next)) })
 	acmeAuth.Handle("/new-account", h.RequirePermission("pki", "issue", http.HandlerFunc(h.ACMENewAccount))).Methods("POST")
 	acmeAuth.Handle("/new-order", h.RequirePermission("pki", "issue", http.HandlerFunc(h.ACMENewOrder))).Methods("POST")
 	acmeAuth.Handle("/finalize/{id}", h.RequirePermission("pki", "issue", http.HandlerFunc(h.ACMEFinalizeOrder))).Methods("POST")
 
-	// Transit Engine Router (authenticated + kms RBAC)
+	// Transit Engine Router (authenticated + unsealed + kms RBAC)
 	transitRouter := authRouter.PathPrefix("/transit").Subrouter()
+	transitRouter.Use(h.RequireUnsealed)
 	transitRouter.Handle("/keys", h.RequirePermission("kms", "list", http.HandlerFunc(h.ListTransitKeys))).Methods("GET")
 	transitRouter.Handle("/encrypt", h.RequirePermission("kms", "encrypt", http.HandlerFunc(h.Encrypt))).Methods("POST")
 	transitRouter.Handle("/decrypt", h.RequirePermission("kms", "decrypt", http.HandlerFunc(h.Decrypt))).Methods("POST")
@@ -299,58 +347,64 @@ func (h *Handler) NewHandler() *mux.Router {
 	transitRouter.Handle("/hmac", h.RequirePermission("kms", "sign", http.HandlerFunc(h.Hmac))).Methods("POST")
 	transitRouter.Handle("/hmac/verify", h.RequirePermission("kms", "verify", http.HandlerFunc(h.HmacVerify))).Methods("POST")
 
+	// Admin Control Plane (Seal/Unseal & Global Module Feature Toggles — accessible even while sealed)
 	sealUnsealRouter := authRouter.PathPrefix("/admin").Subrouter()
 	sealUnsealRouter.Handle("/seal/status", http.HandlerFunc(h.SealStatusHandler)).Methods("GET")
 	sealUnsealRouter.Handle("/seal/init", h.RequirePermission("system", "admin", http.HandlerFunc(h.InitShamirHandler))).Methods("POST")
 	sealUnsealRouter.Handle("/seal", h.RequirePermission("system", "admin", http.HandlerFunc(h.SealHandler))).Methods("POST")
 	sealUnsealRouter.Handle("/unseal", h.RequirePermission("system", "admin", http.HandlerFunc(h.UnsealHandler))).Methods("POST")
+	sealUnsealRouter.Handle("/features", http.HandlerFunc(h.GetAdminFeatures)).Methods("GET")
+	sealUnsealRouter.Handle("/features", h.RequirePermission("system", "admin", http.HandlerFunc(h.UpdateAdminFeatures))).Methods("PUT")
 
 	// Dual-Control Quorum Approvals & Alert Webhooks
 	quorumRouter := authRouter.PathPrefix("/quorum").Subrouter()
-	quorumRouter.Handle("/requests", http.HandlerFunc(h.ListQuorumRequests)).Methods("GET")
+	quorumRouter.Use(h.RequireUnsealed)
+	quorumRouter.Handle("/requests", h.RequirePermission("kms", "list", http.HandlerFunc(h.ListQuorumRequests))).Methods("GET")
 	quorumRouter.Handle("/requests", h.RequirePermission("kms", "update", http.HandlerFunc(h.CreateQuorumRequest))).Methods("POST")
 	quorumRouter.Handle("/requests/{id}/approve", h.RequirePermission("system", "admin", http.HandlerFunc(h.ApproveQuorumRequest))).Methods("POST")
 	quorumRouter.Handle("/requests/{id}/reject", h.RequirePermission("system", "admin", http.HandlerFunc(h.RejectQuorumRequest))).Methods("POST")
 
-	authRouter.Handle("/alerts/webhook", http.HandlerFunc(h.GetAlertConfig)).Methods("GET")
+	authRouter.Handle("/alerts/webhook", h.RequirePermission("system", "admin", http.HandlerFunc(h.GetAlertConfig))).Methods("GET")
 	authRouter.Handle("/alerts/webhook", h.RequirePermission("system", "admin", http.HandlerFunc(h.SetAlertConfig))).Methods("PUT")
 
 	dashboardRouter := authRouter.PathPrefix("/dashboard").Subrouter()
 	dashboardRouter.Handle("/summary", http.HandlerFunc(h.GetDashboardSummary)).Methods("GET")
-	dashboardRouter.Handle("/recent-activity", http.HandlerFunc(h.GetRecentActivity)).Methods("GET")
+	dashboardRouter.Handle("/recent-activity", h.RequirePermission("audit", "read", http.HandlerFunc(h.GetRecentActivity))).Methods("GET")
 
 	// Generic endpoints
 	authRouter.Handle("/templates", http.HandlerFunc(h.GetTemplates)).Methods("GET")
-	authRouter.Handle("/secrets/scan", http.HandlerFunc(h.ScanForSecrets)).Methods("POST")
+	authRouter.Handle("/secrets/scan", h.RequirePermission("secret", "read", http.HandlerFunc(h.ScanForSecrets))).Methods("POST")
 	authRouter.Handle("/notifications", http.HandlerFunc(h.GetNotifications)).Methods("GET")
-	authRouter.Handle("/audit-logs", http.HandlerFunc(h.GetAuditLogs)).Methods("GET")
-	authRouter.Handle("/search-secrets", http.HandlerFunc(h.SearchSecrets)).Methods("GET")
+	authRouter.Handle("/audit-logs", h.RequirePermission("audit", "read", http.HandlerFunc(h.GetAuditLogs))).Methods("GET")
+	authRouter.Handle("/search-secrets", h.RequireUnsealed(h.RequirePermission("secret", "list", http.HandlerFunc(h.SearchSecrets)))).Methods("GET")
 
 	// Write-Ahead Log (WAL), KMIP & Cluster HA endpoints
 	walRouter := authRouter.PathPrefix("/wal").Subrouter()
-	walRouter.Handle("/status", http.HandlerFunc(h.GetWALStatus)).Methods("GET")
-	walRouter.Handle("/verify", http.HandlerFunc(h.VerifyWAL)).Methods("POST")
-	walRouter.Handle("/export", http.HandlerFunc(h.ExportWALSIEM)).Methods("GET")
-	authRouter.Handle("/siem/config", http.HandlerFunc(h.GetSIEMConfig)).Methods("GET")
-	authRouter.Handle("/siem/config", h.RequirePermission("system", "admin", http.HandlerFunc(h.SetSIEMConfig))).Methods("PUT")
+	walRouter.Handle("/status", h.RequirePermission("audit", "read", http.HandlerFunc(h.GetWALStatus))).Methods("GET")
+	walRouter.Handle("/verify", h.RequirePermission("audit", "read", http.HandlerFunc(h.VerifyWAL))).Methods("POST")
+	walRouter.Handle("/export", h.RequireFeature("siem", h.RequirePermission("audit", "read", http.HandlerFunc(h.ExportWALSIEM)))).Methods("GET")
+	authRouter.Handle("/siem/config", h.RequireFeature("siem", h.RequirePermission("system", "admin", http.HandlerFunc(h.GetSIEMConfig)))).Methods("GET")
+	authRouter.Handle("/siem/config", h.RequireFeature("siem", h.RequirePermission("system", "admin", http.HandlerFunc(h.SetSIEMConfig)))).Methods("PUT")
 
 	// CMDB Asset Inventory & CycloneDX 1.6 CBOM Export APIs
 	invRouter := authRouter.PathPrefix("/inventory/v1").Subrouter()
-	invRouter.Handle("/assets", http.HandlerFunc(h.GetCMDBInventory)).Methods("GET")
-	invRouter.Handle("/cbom", http.HandlerFunc(h.GetCycloneDXCBOM)).Methods("GET")
+	invRouter.Handle("/assets", h.RequirePermission("audit", "read", http.HandlerFunc(h.GetCMDBInventory))).Methods("GET")
+	invRouter.Handle("/cbom", h.RequirePermission("audit", "read", http.HandlerFunc(h.GetCycloneDXCBOM))).Methods("GET")
 
 	// Signed Event Webhooks
 	whRouter := authRouter.PathPrefix("/webhooks").Subrouter()
-	whRouter.Handle("", http.HandlerFunc(h.ListWebhooks)).Methods("GET")
+	whRouter.Use(func(next http.Handler) http.Handler { return h.RequireFeature("webhooks", next) })
+	whRouter.Handle("", h.RequirePermission("system", "admin", http.HandlerFunc(h.ListWebhooks))).Methods("GET")
 	whRouter.Handle("", h.RequirePermission("system", "admin", http.HandlerFunc(h.CreateWebhook))).Methods("POST")
-	whRouter.Handle("/deliveries", http.HandlerFunc(h.ListWebhookDeliveries)).Methods("GET")
+	whRouter.Handle("/deliveries", h.RequirePermission("system", "admin", http.HandlerFunc(h.ListWebhookDeliveries))).Methods("GET")
 	whRouter.Handle("/{id}", h.RequirePermission("system", "admin", http.HandlerFunc(h.DeleteWebhook))).Methods("DELETE")
 	whRouter.Handle("/{id}/test", h.RequirePermission("system", "admin", http.HandlerFunc(h.TestWebhook))).Methods("POST")
-	authRouter.Handle("/kmip/status", http.HandlerFunc(h.GetKMIPStatus)).Methods("GET")
+	authRouter.Handle("/kmip/status", h.RequireFeature("kmip", h.RequirePermission("kms", "list", http.HandlerFunc(h.GetKMIPStatus)))).Methods("GET")
 	authRouter.Handle("/cluster/status", http.HandlerFunc(h.GetClusterStatus)).Methods("GET")
 
 	// Unified KMaaS + Post-Quantum Cryptography (PQC) endpoints
 	kmsRouter := authRouter.PathPrefix("/kms").Subrouter()
+	kmsRouter.Use(h.RequireUnsealed)
 	kmsRouter.Handle("/algorithms", http.HandlerFunc(h.ListKMSAlgorithms)).Methods("GET")
 	kmsRouter.Handle("/backends/catalog", http.HandlerFunc(h.ListBackendCatalog)).Methods("GET")
 	kmsRouter.Handle("/backends", http.HandlerFunc(h.ListBackends)).Methods("GET")
@@ -394,11 +448,13 @@ func (h *Handler) NewHandler() *mux.Router {
 
 	// Cloud EKM / HYOK (Hold Your Own Key) endpoints
 	ekmRouter := authRouter.PathPrefix("/ekm/v1/keys").Subrouter()
+	ekmRouter.Use(h.RequireUnsealed)
 	ekmRouter.Handle("/{id}/wrap", h.RequirePermission("kms", "encrypt", http.HandlerFunc(h.EKMWrap))).Methods("POST")
 	ekmRouter.Handle("/{id}/unwrap", h.RequirePermission("kms", "decrypt", http.HandlerFunc(h.EKMUnwrap))).Methods("POST")
 
 	// Transform Engine (NIST FF1 FPE, Blind Index, Masking, Tokenization, Batch/JSON, LLM Redaction)
 	transformRouter := authRouter.PathPrefix("/transform").Subrouter()
+	transformRouter.Use(func(next http.Handler) http.Handler { return h.RequireFeature("transform", h.RequireUnsealed(next)) })
 	transformRouter.Handle("/templates", http.HandlerFunc(h.ListTransformTemplates)).Methods("GET")
 	transformRouter.Handle("/transformations", http.HandlerFunc(h.ListTransformations)).Methods("GET")
 	transformRouter.Handle("/transformations", h.RequirePermission("transform", "create", http.HandlerFunc(h.CreateTransformation))).Methods("POST")
@@ -413,33 +469,26 @@ func (h *Handler) NewHandler() *mux.Router {
 
 	// Event-Driven External Secrets Sync
 	syncRouter := authRouter.PathPrefix("/sync").Subrouter()
-	syncRouter.Handle("/rules", http.HandlerFunc(h.ListSyncRules)).Methods("GET")
+	syncRouter.Use(func(next http.Handler) http.Handler { return h.RequireFeature("sync", h.RequireUnsealed(next)) })
+	syncRouter.Handle("/rules", h.RequirePermission("secret", "list", http.HandlerFunc(h.ListSyncRules))).Methods("GET")
 	syncRouter.Handle("/rules", h.RequirePermission("secret", "update", http.HandlerFunc(h.CreateSyncRule))).Methods("POST")
 	syncRouter.Handle("/rules/{id}", h.RequirePermission("secret", "delete", http.HandlerFunc(h.DeleteSyncRule))).Methods("DELETE")
 	syncRouter.Handle("/rules/{id}/trigger", h.RequirePermission("secret", "read", http.HandlerFunc(h.TriggerSyncRule))).Methods("POST")
 
-	// User and Group management router
+	// User and Group management router (strictly system:admin)
 	usersRouter := authRouter.PathPrefix("/users").Subrouter()
+	usersRouter.Use(func(next http.Handler) http.Handler { return h.RequirePermission("system", "admin", next) })
 	usersRouter.Handle("", http.HandlerFunc(h.ListUsers)).Methods("GET")
 	usersRouter.Handle("", http.HandlerFunc(h.CreateUser)).Methods("POST")
 	usersRouter.Handle("/{userID}/groups", http.HandlerFunc(h.ListUserGroups)).Methods("GET")
 
 	groupsRouter := authRouter.PathPrefix("/groups").Subrouter()
+	groupsRouter.Use(func(next http.Handler) http.Handler { return h.RequirePermission("system", "admin", next) })
 	groupsRouter.Handle("", http.HandlerFunc(h.ListGroups)).Methods("GET")
 	groupsRouter.Handle("", http.HandlerFunc(h.CreateGroup)).Methods("POST")
 	groupsRouter.Handle("/{groupID}/users", http.HandlerFunc(h.ListGroupUsers)).Methods("GET")
 	groupsRouter.Handle("/add_user", http.HandlerFunc(h.AddUserToGroup)).Methods("POST")
 	groupsRouter.Handle("/remove_user", http.HandlerFunc(h.RemoveUserFromGroup)).Methods("POST")
-
-	certsRouter := authRouter.PathPrefix("/certificates").Subrouter()
-	certsRouter.Handle("", http.HandlerFunc(h.ListClientCerts)).Methods("GET")
-	certsRouter.Handle("", http.HandlerFunc(h.CreateClientCert)).Methods("POST")
-	certsRouter.Handle("/ca", http.HandlerFunc(h.DownloadClientCA)).Methods("GET")
-
-	// App Roles Router
-	appRolesRouter := authRouter.PathPrefix("/approles").Subrouter()
-	appRolesRouter.Handle("", http.HandlerFunc(h.GetAppRoles)).Methods("GET")
-	appRolesRouter.Handle("", http.HandlerFunc(h.CreateAppRole)).Methods("POST")
 
 	// Other APIs
 	userRouter := authRouter.PathPrefix("/user").Subrouter()
@@ -447,22 +496,22 @@ func (h *Handler) NewHandler() *mux.Router {
 
 	// Path Router
 	pathsRouter := authRouter.PathPrefix("/paths").Subrouter()
+	pathsRouter.Use(h.RequireUnsealed)
 	pathsRouter.Handle("", http.HandlerFunc(h.ListAllPaths)).Methods("GET")
 	pathsRouter.Handle("", http.HandlerFunc(h.CreatePath)).Methods("POST")
 	pathsRouter.Handle("", http.HandlerFunc(h.UpdatePath)).Methods("PUT")
 	pathsRouter.Handle("/{pathID}", http.HandlerFunc(h.GetPath)).Methods("GET")
 	pathsRouter.Handle("/{pathID}/tags", h.RequirePermission("secret", "update", http.HandlerFunc(h.UpdatePathTags))).Methods("PATCH", "PUT")
 	pathsRouter.Handle("/{pathID}/permissions", http.HandlerFunc(h.GetPathPermissions)).Methods("GET")
-	pathsRouter.Handle("/{pathID}/deleted", http.HandlerFunc(h.GetDeletedSecrets)).Methods("GET")
-	// secretsRouter.Handle("/restore", h.CheckPermission(AccessLevelDelete, http.HandlerFunc(h.RestoreDeletedSecret))).Methods("POST")
-	pathsRouter.Handle("/{pathID}/deleted/{secretID}/restore", http.HandlerFunc(h.RestoreDeletedSecret)).Methods("POST")
+	pathsRouter.Handle("/{pathID}/deleted", h.RequirePermission("secret", "delete", http.HandlerFunc(h.GetDeletedSecrets))).Methods("GET")
+	pathsRouter.Handle("/{pathID}/deleted/{secretID}/restore", h.RequirePermission("secret", "delete", http.HandlerFunc(h.RestoreDeletedSecret))).Methods("POST")
 
 	// Secrets Router
 	secretsRouter := authRouter.PathPrefix("/secrets").Subrouter()
+	secretsRouter.Use(h.RequireUnsealed)
 	secretsRouter.Handle("", h.CheckPermission(AccessLevelCreate, http.HandlerFunc(h.CreateSecret))).Methods("POST")
 	secretsRouter.Handle("", h.CheckPermission(AccessLevelList, http.HandlerFunc(h.GetSecrets))).Methods("GET")
 	secretsRouter.Handle("/secret/{id}", http.HandlerFunc(h.GetSecret)).Methods("GET")
-	// secretsRouter.Handle("/accesses", http.HandlerFunc(h.GetSecretAccesses)).Methods("GET")
 	secretsRouter.Handle("/version", h.CheckPermission(AccessLevelRead, http.HandlerFunc(h.GetSecretVersion))).Methods("GET")
 	secretsRouter.Handle("/history", h.CheckPermission(AccessLevelList, http.HandlerFunc(h.GetSecretHistory))).Methods("GET")
 	secretsRouter.Handle("/lineage", h.CheckPermission(AccessLevelList, http.HandlerFunc(h.GetSecretLineage))).Methods("GET")
@@ -470,13 +519,11 @@ func (h *Handler) NewHandler() *mux.Router {
 	secretsRouter.Handle("/delete", h.CheckPermission(AccessLevelDelete, http.HandlerFunc(h.DeleteSecret))).Methods("DELETE")
 	secretsRouter.Handle("/rotate", h.CheckPermission(AccessLevelCreate, http.HandlerFunc(h.RotateSecret))).Methods("POST")
 	secretsRouter.Handle("/metadata", h.CheckPermission(AccessLevelUpdate, http.HandlerFunc(h.UpdateSecretMetadata))).Methods("PUT")
-	//TODO: This fails as we don't have few details in deletion table
-	// secretsRouter.Handle("/restore", h.CheckPermission(AccessLevelDelete, http.HandlerFunc(h.RestoreDeletedSecret))).Methods("POST")
-	// secretsRouter.Handle("/assign_access", h.CheckPermission(AccessLevelUpdate, http.HandlerFunc(h.AassignSecretAccess))).Methods("POST")
 	secretsRouter.Handle("/share", h.CheckPermission(AccessLevelRead, http.HandlerFunc(h.CreateSharedLink))).Methods("POST")
 
 	// PKI v2 Engine (External Root -> Signed Intermediates -> KMIP/mTLS/Code-Signing/TLS Issuance & CRL)
 	pkiV2Router := authRouter.PathPrefix("/pki/v2").Subrouter()
+	pkiV2Router.Use(func(next http.Handler) http.Handler { return h.RequireFeature("pki", h.RequireUnsealed(next)) })
 	pkiV2Router.Handle("/profiles", http.HandlerFunc(h.ListPKIProfiles)).Methods("GET")
 	pkiV2Router.Handle("/intermediates", http.HandlerFunc(h.ListIntermediates)).Methods("GET")
 	pkiV2Router.Handle("/intermediates/csr", h.RequirePermission("pki", "admin", http.HandlerFunc(h.GenerateIntermediateCSR))).Methods("POST")

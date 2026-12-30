@@ -102,7 +102,7 @@ func (h *Handler) ApproveQuorumRequest(w http.ResponseWriter, r *http.Request) {
 	switch req.Action {
 	case "kms_destroy_key":
 		var k *models.ManagedKey
-		k, execErr = h.KMS.SetKeyState(req.ResourceID, models.KeyStateDestroyed, fmt.Sprintf("quorum:%s+%s", req.RequestedBy, approver))
+		k, execErr = h.KMS.DestroyKeyWithQuorum(req.ResourceID, req.RequestedBy, approver)
 		if execErr == nil {
 			note = fmt.Sprintf("Key %q destroyed via dual-control approval", k.Name)
 		}

@@ -146,6 +146,9 @@ func (h *Handler) GetKMSKey(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) GetKMSPublicKey(w http.ResponseWriter, r *http.Request) {
 	id := mux.Vars(r)["id"]
+	if !h.checkKMSKeyAccess(w, r, id, AccessLevelRead) {
+		return
+	}
 	pub, key, err := h.KMS.GetPublicKey(id)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusNotFound)
@@ -253,7 +256,14 @@ func (h *Handler) UpdateKMSKeyState(w http.ResponseWriter, r *http.Request) {
 	actor := actorFromRequest(r)
 	key, err := h.KMS.SetKeyState(id, body.State, actor)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		switch {
+		case errors.Is(err, kms.ErrQuorumRequired):
+			http.Error(w, err.Error(), http.StatusForbidden)
+		case errors.Is(err, kms.ErrSealed):
+			http.Error(w, err.Error(), http.StatusServiceUnavailable)
+		default:
+			http.Error(w, err.Error(), http.StatusBadRequest)
+		}
 		return
 	}
 	if h.Webhooks != nil {
