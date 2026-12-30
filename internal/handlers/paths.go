@@ -83,6 +83,10 @@ func (h *Handler) CreatePath(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Access denied by RBAC policy for namespace "+path.Path, http.StatusForbidden)
 		return
 	}
+	if err := h.Policies.ValidateNamespaceCreation(path.Tags); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 
 	path.ID = uuid.New().String()
 	keyHandle, err := h.CryptoOps.GeneratePathKey()
@@ -266,6 +270,10 @@ func (h *Handler) UpdatePath(w http.ResponseWriter, r *http.Request) {
 	}
 	if !h.hasResourcePermission(actorFromRequest(r), "secret", AccessLevelCreate, path.Path) {
 		http.Error(w, "Access denied by RBAC policy for namespace "+path.Path, http.StatusForbidden)
+		return
+	}
+	if err := h.Policies.ValidateNamespaceCreation(path.Tags); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 

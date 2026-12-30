@@ -168,6 +168,10 @@ func (h *Handler) IssuePKICertificate(w http.ResponseWriter, r *http.Request) {
 	if err := decodeJSONBody(w, r, &req); err != nil {
 		return
 	}
+	if err := h.Policies.ValidateCertIssuance(req.TTLDays, req.Tags); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 	req.IssuedBy = actorFromRequest(r)
 	bundle, err := h.PKI.IssueCertificate(req)
 	if err != nil {

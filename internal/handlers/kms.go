@@ -52,6 +52,10 @@ func (h *Handler) CreateKMSKey(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Access denied by RBAC policy for KMS key "+req.Name, http.StatusForbidden)
 		return
 	}
+	if err := h.Policies.ValidateKeyCreation(req.Algorithm, req.Tags); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 	h.syncBackendsFromDB()
 	key, err := h.KMS.CreateKey(req)
 	if err != nil {
@@ -77,6 +81,10 @@ func (h *Handler) ImportKMSKey(w http.ResponseWriter, r *http.Request) {
 		Tags        map[string]string `json:"tags"`
 	}
 	if err := decodeJSONBody(w, r, &body); err != nil {
+		return
+	}
+	if err := h.Policies.ValidateKeyCreation(body.Algorithm, body.Tags); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	rawMat, err := base64.StdEncoding.DecodeString(body.MaterialB64)

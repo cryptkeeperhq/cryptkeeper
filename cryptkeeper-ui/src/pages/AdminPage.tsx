@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   SlidersHorizontal,
   Globe,
+  ShieldCheck,
   CheckCircle2,
   AlertCircle,
   Trash2,
@@ -53,9 +54,43 @@ const FEATURE_META: { key: keyof AdminFeatures; label: string; desc: string }[] 
   { key: 'quorum_destroy', label: 'Enforce Dual-Control Quorum on Key Destroy', desc: 'When enabled, direct key destruction via REST, KMIP, and CLI is blocked until a second admin approves.' },
 ];
 
+interface GovernancePolicy {
+  allowed_key_algorithms: string[];
+  require_pqc_only: boolean;
+  max_cert_ttl_days: number;
+  required_tags: string[];
+  session_ttl_hours: number;
+}
+
+const DEFAULT_POLICY: GovernancePolicy = {
+  allowed_key_algorithms: [],
+  require_pqc_only: false,
+  max_cert_ttl_days: 0,
+  required_tags: [],
+  session_ttl_hours: 24,
+};
+
+const KNOWN_ALGORITHMS = [
+  'ML-KEM-768',
+  'ML-KEM-1024',
+  'X25519-ML-KEM-768',
+  'ML-DSA-65',
+  'ML-DSA-87',
+  'AES-256-GCM',
+  'ChaCha20-Poly1305',
+  'ECDSA-P256',
+  'ECDSA-P384',
+  'Ed25519',
+  'RSA-2048',
+  'RSA-4096',
+  'HMAC-SHA256',
+];
+
 export const AdminPage: React.FC = () => {
-  const [tab, setTab] = useState<'modules' | 'sso'>('modules');
+  const [tab, setTab] = useState<'modules' | 'policies' | 'sso'>('modules');
   const [features, setFeatures] = useState<AdminFeatures>(DEFAULT_FEATURES);
+  const [policy, setPolicy] = useState<GovernancePolicy>(DEFAULT_POLICY);
+  const [reqTagsInput, setReqTagsInput] = useState('');
   const [roles, setRoles] = useState<RoleSpec[]>([]);
   const [oidcList, setOidcList] = useState<OIDCProviderItem[]>([]);
   const [oidcName, setOidcName] = useState('');
@@ -69,12 +104,18 @@ export const AdminPage: React.FC = () => {
   const [error, setError] = useState('');
 
   const load = async () => {
-    const [ft, op, r] = await Promise.all([
+    const [ft, pol, op, r] = await Promise.all([
       api.get<AdminFeatures>('/admin/features').catch(() => DEFAULT_FEATURES),
+      api.get<GovernancePolicy>('/admin/policies').catch(() => DEFAULT_POLICY),
       api.get<OIDCProviderItem[]>('/access/oidc/providers').catch(() => []),
       api.get<RoleSpec[]>('/access/roles').catch(() => []),
     ]);
     if (ft) setFeatures({ ...DEFAULT_FEATURES, ...ft });
+    if (pol) {
+      const merged = { ...DEFAULT_POLICY, ...pol };
+      setPolicy(merged);
+      setReqTagsInput((merged.required_tags || []).join(', '));
+    }
     setOidcList(Array.isArray(op) ? op : []);
     setRoles(Array.isArray(r) ? r : []);
   };
@@ -113,6 +154,7 @@ export const AdminPage: React.FC = () => {
       <div className="flex flex-wrap gap-2 border-b border-slate-800 pb-3">
         {[
           { id: 'modules', label: 'Modules & Policies', icon: SlidersHorizontal },
+          { id: 'policies', label: 'Crypto Policies', icon: ShieldCheck },
           { id: 'sso', label: `OIDC / SSO (${oidcList.length})`, icon: Globe },
         ].map(({ id, label, icon: Icon }) => (
           <button
@@ -173,6 +215,130 @@ export const AdminPage: React.FC = () => {
             })}
           </div>
         </div>
+      )}
+
+      {tab === 'policies' && (
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            setError('');
+            try {
+              const payload: GovernancePolicy = {
+                ...policy,
+                required_tags: parsePatterns(reqTagsInput),
+              };
+              const saved = await api.put<GovernancePolicy>('/admin/policies', payload);
+              setPolicy(saved);
+              setReqTagsInput((saved.required_tags || []).join(', '));
+              setNotice('Saved cluster-wide crypto & compliance governance policy');
+            } catch (err) {
+              setError(err instanceof Error ? err.message : 'Failed to save governance policy');
+            }
+          }}
+          className="bg-slate-900/70 border border-slate-800 rounded-xl p-5 space-y-5"
+        >
+          <div>
+            <h3 className="text-sm font-semibold text-white">Cryptographic &amp; Compliance Guardrails</h3>
+            <p className="text-xs text-slate-400 mt-0.5">
+              Enforced server-side across KMS key creation, PKI certificate issuance, secret namespaces, and JWT session lifetimes.
+            </p>
+          </div>
+
+          <div className="flex items-center justify-between gap-4 py-3 border-y border-slate-800/80">
+            <div>
+              <div className="text-xs font-semibold text-white">Require Post-Quantum / Hybrid PQC Algorithms Only</div>
+              <div className="text-[11px] text-slate-400 mt-0.5">
+                Blocks creation or import of classical-only keys (AES, RSA, ECDSA) and enforces NIST FIPS 203/204 or Hybrid X-Wing keys.
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setPolicy((p) => ({ ...p, require_pqc_only: !p.require_pqc_only }))}
+              className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold border transition shrink-0 ${
+                policy.require_pqc_only
+                  ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                  : 'bg-slate-800 text-slate-400 border-slate-700'
+              }`}
+            >
+              {policy.require_pqc_only ? 'PQC-Only Enforced' : 'Off'}
+            </button>
+          </div>
+
+          <div className="space-y-2">
+            <div className="text-xs font-semibold text-white">
+              Allowed Key Algorithms <span className="text-slate-400 font-normal">(leave all unselected to permit all supported algorithms)</span>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {KNOWN_ALGORITHMS.map((alg) => {
+                const selected = policy.allowed_key_algorithms.includes(alg);
+                return (
+                  <button
+                    key={alg}
+                    type="button"
+                    onClick={() =>
+                      setPolicy((p) => ({
+                        ...p,
+                        allowed_key_algorithms: selected
+                          ? p.allowed_key_algorithms.filter((a) => a !== alg)
+                          : [...p.allowed_key_algorithms, alg],
+                      }))
+                    }
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-mono border transition ${
+                      selected
+                        ? 'bg-indigo-600/20 text-indigo-300 border-indigo-500/40'
+                        : 'bg-slate-950 text-slate-400 border-slate-800 hover:border-slate-700'
+                    }`}
+                  >
+                    {alg}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div>
+              <label className="block text-xs font-medium text-slate-300 mb-1">Max Certificate TTL (days)</label>
+              <input
+                type="number"
+                min={0}
+                max={3650}
+                value={policy.max_cert_ttl_days}
+                onChange={(e) => setPolicy((p) => ({ ...p, max_cert_ttl_days: Number(e.target.value) }))}
+                className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-sm text-white"
+              />
+              <p className="text-[11px] text-slate-500 mt-1">0 = unlimited. Recommended: 90 or 365 days.</p>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-300 mb-1">JWT Session TTL (hours)</label>
+              <input
+                type="number"
+                min={1}
+                max={720}
+                value={policy.session_ttl_hours}
+                onChange={(e) => setPolicy((p) => ({ ...p, session_ttl_hours: Number(e.target.value) }))}
+                className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-sm text-white"
+              />
+              <p className="text-[11px] text-slate-500 mt-1">Applies to UI &amp; CLI login tokens (1–720h).</p>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-300 mb-1">Required Enterprise Tags</label>
+              <input
+                value={reqTagsInput}
+                onChange={(e) => setReqTagsInput(e.target.value)}
+                placeholder="owner, app, env"
+                className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-sm font-mono text-white"
+              />
+              <p className="text-[11px] text-slate-500 mt-1">Comma-separated keys required on new KMS keys, certs &amp; namespaces.</p>
+            </div>
+          </div>
+
+          <div className="flex justify-end">
+            <button type="submit" className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-medium text-white">
+              Save Governance Policy
+            </button>
+          </div>
+        </form>
       )}
 
       {tab === 'sso' && (

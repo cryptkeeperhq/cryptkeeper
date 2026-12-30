@@ -50,6 +50,7 @@ type Handler struct {
 	KMIP           *kmip.Server
 	kmipCertMgr    *kmipCertManager
 	Features       *FeatureManager
+	Policies       *PolicyManager
 	Webhooks       *webhooks.Dispatcher
 	JWTKey         []byte
 	masterMaterial []byte
@@ -162,8 +163,9 @@ func Init(config *config.Config) *Handler {
 		}
 	})
 
-	// Initialize Admin Control Plane feature toggles (persisted in PostgreSQL + cluster-synced)
+	// Initialize Admin Control Plane feature toggles & governance policies (persisted in PostgreSQL + cluster-synced)
 	features := NewFeatureManager(db)
+	policies := NewPolicyManager(db)
 	kmsSvc.SetQuorumDestroyEnforced(func() bool { return features.IsEnabled("quorum_destroy") })
 
 	// Enforce case-insensitive unique usernames at the DB level
@@ -196,6 +198,7 @@ func Init(config *config.Config) *Handler {
 		Cluster:        coord,
 		kmipCertMgr:    kmipCertMgr,
 		Features:       features,
+		Policies:       policies,
 		Webhooks:       webhookDisp,
 		JWTKey:         []byte(config.Server.JWTKey),
 		masterMaterial: matCopy,
@@ -237,6 +240,8 @@ func Init(config *config.Config) *Handler {
 			kmipCertMgr.Invalidate()
 		case "features_updated":
 			features.Reload()
+		case "policy_updated":
+			policies.Reload()
 		case "vault_sealed":
 			vaultSeal.mu.Lock()
 			vaultSeal.sealed = true
@@ -388,6 +393,8 @@ func (h *Handler) NewHandler() *mux.Router {
 	sealUnsealRouter.Handle("/unseal", h.RequirePermission("system", "admin", http.HandlerFunc(h.UnsealHandler))).Methods("POST")
 	sealUnsealRouter.Handle("/features", http.HandlerFunc(h.GetAdminFeatures)).Methods("GET")
 	sealUnsealRouter.Handle("/features", h.RequirePermission("system", "admin", http.HandlerFunc(h.UpdateAdminFeatures))).Methods("PUT")
+	sealUnsealRouter.Handle("/policies", http.HandlerFunc(h.GetAdminPolicies)).Methods("GET")
+	sealUnsealRouter.Handle("/policies", h.RequirePermission("system", "admin", http.HandlerFunc(h.UpdateAdminPolicies))).Methods("PUT")
 
 	// Dual-Control Quorum Approvals & Alert Webhooks
 	quorumRouter := authRouter.PathPrefix("/quorum").Subrouter()

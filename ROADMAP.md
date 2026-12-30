@@ -9,11 +9,11 @@ This roadmap tracks the remaining enterprise-hardening, governance, IaC, and dis
 - [x] **Fail-Closed WAL Mode (`WAL_FAIL_CLOSED=true`):** Abort mutations when the encrypted WAL cannot persist the audit record, eliminating fail-open auditing.
 - [x] **Clear Dependabot Alert #50:** Upgraded `github.com/go-pg/pg/v10` from `v10.13.0` to `v10.15.0`.
 
-## Phase 2 — Enterprise Governance & Crypto Policy Guardrails *(Next)*
-- [ ] **Crypto Policy Engine (Admin Settings):** Enforce allowed algorithm lists (e.g. *PQC + FIPS-approved only*), maximum certificate TTLs, and mandatory enterprise metadata tags (`owner`, `app`, `env`) across KMS, PKI, and Secrets Vault.
-- [ ] **Audit & Compliance Controls:** Configurable JWT session TTL and stricter RBAC policy validation.
+## Phase 2 — Enterprise Governance & Crypto Policy Guardrails *(Completed)*
+- [x] **Crypto Policy Engine (Admin Settings):** Enforces allowed key algorithm lists, PQC-only mode, maximum certificate TTLs, and mandatory enterprise metadata tags (`owner`, `app`, `env`) across KMS, PKI, and Secrets Vault.
+- [x] **Audit & Compliance Controls:** Configurable JWT session TTL (`1–720h`) persisted cluster-wide and WAL-audited.
 
-## Phase 3 — GitOps / IaC & Kubernetes Workload Integration
+## Phase 3 — GitOps / IaC & Kubernetes Workload Integration *(Next)*
 - [ ] **External Secrets Operator (ESO) Integration:** Ready-to-use ESO `Webhook` provider manifests & documentation so Kubernetes pods consume CryptKeeper secrets natively as K8s Secrets.
 - [ ] **Terraform Provider (`cryptkeeperhq/terraform-provider-cryptkeeper`):** Provision AWS/Azure Cloud CMKs, PKI Sub-CAs, RBAC bindings, and secret namespaces declaratively.
 

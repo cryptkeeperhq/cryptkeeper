@@ -105,7 +105,7 @@ func (h *Handler) AuthenticateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	expirationTime := time.Now().Add(24 * time.Hour)
+	expirationTime := time.Now().Add(h.Policies.SessionDuration())
 	claims := &models.Claims{
 		Username: user.Username,
 		UserID:   user.ID,
