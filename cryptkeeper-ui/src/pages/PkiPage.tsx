@@ -346,7 +346,10 @@ export const PkiPage: React.FC = () => {
 
       <SectionRail
         activeId={pkiTab}
-        onSelect={(id) => setPkiTab(id as typeof pkiTab)}
+        onSelect={(id) => {
+          setPkiTab(id as typeof pkiTab);
+          setPanel('none');
+        }}
         groups={[
           {
             label: 'Authority',
@@ -506,7 +509,7 @@ export const PkiPage: React.FC = () => {
       )}
 
       {/* Generate CSR Form */}
-      {panel === 'csr' && (
+      {pkiTab === 'subcas' && panel === 'csr' && (
         <form
           onSubmit={handleGenerateCSR}
           className="bg-slate-900 border border-indigo-500/30 rounded-2xl p-5 grid grid-cols-1 md:grid-cols-4 gap-4"
@@ -534,7 +537,7 @@ export const PkiPage: React.FC = () => {
       )}
 
       {/* Import Signed Intermediate Form */}
-      {panel === 'import' && (
+      {pkiTab === 'subcas' && panel === 'import' && (
         <form onSubmit={handleImport} className="bg-slate-900 border border-cyan-500/30 rounded-2xl p-5 space-y-4">
           <h3 className="text-sm font-semibold text-white">Import Externally Signed Intermediate CA</h3>
           <input required placeholder="Sub-CA Name" value={impName} onChange={(e) => setImpName(e.target.value)} className="w-full md:w-1/3 px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-sm text-white" />
@@ -551,7 +554,7 @@ export const PkiPage: React.FC = () => {
       )}
 
       {/* Issue Certificate Form */}
-      {panel === 'issue' && (
+      {pkiTab === 'certs' && panel === 'issue' && (
         <div className="bg-slate-900 border border-indigo-500/30 rounded-2xl p-5 space-y-4">
           <h3 className="text-sm font-semibold text-white">Issue X.509 Certificate from Intermediate CA</h3>
           <form onSubmit={handleIssue} className="space-y-4">
@@ -788,6 +791,7 @@ export const PkiPage: React.FC = () => {
                         onClick={() => {
                           setIssueSubId(ca.id);
                           setIssuedBundle(null);
+                          setPkiTab('certs');
                           setPanel('issue');
                         }}
                         className="px-3 py-1.5 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/30 border border-indigo-500/30 text-xs text-indigo-300"
