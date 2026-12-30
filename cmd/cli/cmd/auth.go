@@ -23,6 +23,7 @@ func init() {
 		username      string
 		password      string
 		passwordStdin bool
+		noBrowser     bool
 		tokenInput    string
 		roleID        string
 		secretID      string
@@ -30,14 +31,17 @@ func init() {
 
 	loginCmd := &cobra.Command{
 		Use:   "login",
-		Short: "Sign in via username/password, service token, or AppRole and save credentials (~/.cryptkeeper/credentials.json)",
-		Example: `  # Interactive login (prompts for URL, username, hidden password)
-  cryptkeeper-cli auth login
+		Short: "Sign in via browser (SSO/OIDC or password), service token, or AppRole",
+		Example: `  # Browser sign-in (works with SSO/OIDC & local accounts — recommended)
+  cryptkeeper-cli auth login --url http://cryptkeeper.local
 
-  # Non-interactive login with service token
+  # Headless username/password login
+  cryptkeeper-cli auth login --url http://cryptkeeper.local -u admin
+
+  # Service token login (CI/CD)
   cryptkeeper-cli auth login --url http://cryptkeeper.local --token ck_...
 
-  # AppRole login for automation
+  # AppRole login (automation)
   cryptkeeper-cli auth login --url https://ck.corp.internal --role-id <id> --secret-id <secret>`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			store, _ := loadCredentialStore()
@@ -106,7 +110,7 @@ func init() {
 				savedUser = "approle:" + roleID
 				method = "approle"
 
-			default:
+			case username != "" || password != "" || passwordStdin || noBrowser:
 				if username == "" {
 					reader := bufio.NewReader(os.Stdin)
 					fmt.Fprint(os.Stderr, "Username [admin]: ")
@@ -145,6 +149,15 @@ func init() {
 				savedToken = res.Token
 				savedUser = username
 				method = "password"
+
+			default:
+				res, err := runBrowserLogin(targetURL, 3*time.Minute)
+				if err != nil {
+					return err
+				}
+				savedToken = res.Token
+				savedUser = res.Username
+				method = res.Method
 			}
 
 			store.ActiveProfile = profName
@@ -179,9 +192,10 @@ func init() {
 			return nil
 		},
 	}
-	loginCmd.Flags().StringVarP(&username, "username", "u", "", "Username (prompted if omitted)")
-	loginCmd.Flags().StringVarP(&password, "password", "p", "", "Password (prefer interactive prompt or --password-stdin)")
+	loginCmd.Flags().StringVarP(&username, "username", "u", "", "Username (switches to headless password login)")
+	loginCmd.Flags().StringVarP(&password, "password", "p", "", "Password (prefer browser login or --password-stdin)")
 	loginCmd.Flags().BoolVar(&passwordStdin, "password-stdin", false, "Read password from stdin")
+	loginCmd.Flags().BoolVar(&noBrowser, "no-browser", false, "Disable browser SSO flow and prompt for username/password in terminal")
 	loginCmd.Flags().StringVar(&tokenInput, "token-value", "", "Authenticate with an existing service token (ck_...) or JWT")
 	loginCmd.Flags().StringVar(&roleID, "role-id", "", "AppRole Role ID")
 	loginCmd.Flags().StringVar(&secretID, "secret-id", "", "AppRole Secret ID")

@@ -1,6 +1,13 @@
 import React, { useEffect, useState } from 'react';
-import { Shield, Lock, ArrowRight, AlertCircle, CheckCircle2, Globe } from 'lucide-react';
+import { Shield, Lock, ArrowRight, AlertCircle, CheckCircle2, Globe, Terminal } from 'lucide-react';
 import { api, setAuthSession } from '../api';
+import {
+  PendingCLIAuth,
+  extractCLIAuthFromLocation,
+  loadPendingCLIAuth,
+  savePendingCLIAuth,
+  submitTokenToCLICallback,
+} from '../utils/cliAuth';
 
 interface PublicOIDC {
   id: string;
@@ -21,8 +28,23 @@ export const LoginPage: React.FC<Props> = ({ onAuthenticated }) => {
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
   const [oidcProviders, setOidcProviders] = useState<PublicOIDC[]>([]);
+  const [pendingCLI, setPendingCLI] = useState<PendingCLIAuth | null>(() => {
+    const fromURL = extractCLIAuthFromLocation();
+    if (fromURL) {
+      savePendingCLIAuth(fromURL);
+      return fromURL;
+    }
+    return loadPendingCLIAuth();
+  });
 
   useEffect(() => {
+    // Capture CLI callback params if navigated directly to #/login?cli_callback=...
+    const fromURL = extractCLIAuthFromLocation();
+    if (fromURL) {
+      savePendingCLIAuth(fromURL);
+      setPendingCLI(fromURL);
+    }
+
     // Handle OIDC SSO redirect callback (#/overview?sso_token=...&sso_user=...)
     const hash = window.location.hash;
     const qIdx = hash.indexOf('?');
@@ -32,6 +54,11 @@ export const LoginPage: React.FC<Props> = ({ onAuthenticated }) => {
       const ssoUser = params.get('sso_user') || 'sso-user';
       if (ssoToken) {
         setAuthSession(ssoToken, ssoUser);
+        const cli = loadPendingCLIAuth();
+        if (cli) {
+          submitTokenToCLICallback(cli, ssoToken, ssoUser, 'sso');
+          return;
+        }
         window.location.hash = '#/overview';
         onAuthenticated(ssoUser);
         return;
@@ -57,8 +84,14 @@ export const LoginPage: React.FC<Props> = ({ onAuthenticated }) => {
         username,
         password,
       });
-      setAuthSession(res.token, res.username || username);
-      onAuthenticated(res.username || username);
+      const resolvedUser = res.username || username;
+      setAuthSession(res.token, resolvedUser);
+      const cli = pendingCLI || loadPendingCLIAuth();
+      if (cli) {
+        submitTokenToCLICallback(cli, res.token, resolvedUser, 'browser');
+        return;
+      }
+      onAuthenticated(resolvedUser);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Authentication failed');
     } finally {
@@ -80,6 +113,17 @@ export const LoginPage: React.FC<Props> = ({ onAuthenticated }) => {
         </div>
 
         <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-6 shadow-2xl">
+          {pendingCLI && (
+            <div className="mb-4 p-3 rounded-xl bg-indigo-500/10 border border-indigo-500/30 text-indigo-200 text-xs flex items-start gap-2.5">
+              <Terminal className="w-4 h-4 text-indigo-400 mt-0.5 shrink-0" />
+              <div>
+                <div className="font-semibold text-white">Authorizing CryptKeeper CLI</div>
+                <div className="text-slate-300 mt-0.5">
+                  Sign in via SSO or password below to send a session token back to your terminal.
+                </div>
+              </div>
+            </div>
+          )}
           <div className="grid grid-cols-2 gap-1 p-1 bg-slate-950 rounded-xl mb-6 border border-slate-800">
             <button
               type="button"

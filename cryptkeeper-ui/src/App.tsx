@@ -18,8 +18,16 @@ import {
   ChevronDown,
   Webhook,
   ExternalLink,
+  Terminal,
 } from 'lucide-react';
-import { api, clearAuthSession, getToken, getUsername } from './api';
+import { api, clearAuthSession, getToken, getUsername, setAuthSession } from './api';
+import {
+  PendingCLIAuth,
+  clearPendingCLIAuth,
+  extractCLIAuthFromLocation,
+  loadPendingCLIAuth,
+  submitTokenToCLICallback,
+} from './utils/cliAuth';
 import { LoginPage } from './pages/LoginPage';
 import { OverviewPage } from './pages/OverviewPage';
 import { KmsPage } from './pages/KmsPage';
@@ -82,6 +90,7 @@ export default function App() {
   });
   const [paletteOpen, setPaletteOpen] = useState<boolean>(false);
   const [sealed, setSealed] = useState<boolean>(false);
+  const [cliAuthReq, setCliAuthReq] = useState<PendingCLIAuth | null>(() => extractCLIAuthFromLocation());
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
   const [theme, setTheme] = useState<'dark' | 'light'>(() => {
     const saved = localStorage.getItem('ck_theme');
@@ -116,12 +125,39 @@ export default function App() {
   };
 
   useEffect(() => {
-    const onHashChange = () => setTabState(getTabFromHash());
-    window.addEventListener('hashchange', onHashChange);
+    const syncHash = () => {
+      const hash = window.location.hash;
+      const qIdx = hash.indexOf('?');
+      if (qIdx !== -1) {
+        const params = new URLSearchParams(hash.slice(qIdx + 1));
+        const ssoToken = params.get('sso_token');
+        const ssoUser = params.get('sso_user') || 'sso-user';
+        if (ssoToken) {
+          setAuthSession(ssoToken, ssoUser);
+          setUsername(ssoUser);
+          setAuthed(true);
+          const pending = loadPendingCLIAuth();
+          if (pending) {
+            submitTokenToCLICallback(pending, ssoToken, ssoUser, 'sso');
+            return;
+          }
+          window.location.hash = '#/overview';
+          setTabState('overview');
+          return;
+        }
+      }
+      const cli = extractCLIAuthFromLocation();
+      if (cli) {
+        setCliAuthReq(cli);
+      }
+      setTabState(getTabFromHash());
+    };
+    syncHash();
+    window.addEventListener('hashchange', syncHash);
     if (!window.location.hash) {
       window.location.hash = `#/${tab}`;
     }
-    return () => window.removeEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', syncHash);
   }, []);
 
   useEffect(() => {
@@ -157,6 +193,53 @@ export default function App() {
           setAuthed(true);
         }}
       />
+    );
+  }
+
+  if (cliAuthReq) {
+    const currentTok = getToken();
+    return (
+      <div className="min-h-screen bg-slate-950 flex items-center justify-center p-6">
+        <div className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-2xl space-y-5">
+          <div className="flex items-center gap-3">
+            <div className="w-11 h-11 rounded-xl bg-indigo-500/15 border border-indigo-500/30 flex items-center justify-center shrink-0">
+              <Terminal className="w-5 h-5 text-indigo-400" />
+            </div>
+            <div>
+              <h1 className="text-lg font-semibold text-white">Authorize CryptKeeper CLI</h1>
+              <p className="text-xs text-slate-400">Signed in as <span className="text-white font-medium">{username || 'user'}</span></p>
+            </div>
+          </div>
+          <p className="text-sm text-slate-300 leading-relaxed">
+            A local <code className="px-1.5 py-0.5 rounded bg-slate-950 text-indigo-300 text-xs">cryptkeeper-cli</code> session is requesting credentials via{' '}
+            <code className="px-1.5 py-0.5 rounded bg-slate-950 text-slate-300 text-xs">{cliAuthReq.callback}</code>.
+          </p>
+          <div className="flex items-center justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => {
+                clearPendingCLIAuth();
+                setCliAuthReq(null);
+                window.location.hash = '#/overview';
+              }}
+              className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-300"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (currentTok) {
+                  submitTokenToCLICallback(cliAuthReq, currentTok, username || 'user', 'browser');
+                }
+              }}
+              className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-medium text-white"
+            >
+              Authorize CLI as {username || 'user'}
+            </button>
+          </div>
+        </div>
+      </div>
     );
   }
 

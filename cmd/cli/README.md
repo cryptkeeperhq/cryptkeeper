@@ -13,10 +13,10 @@ go build -o cryptkeeper-cli ./cmd/cli
 Credentials are stored per-profile in `~/.cryptkeeper/credentials.json` (`0600`). Never commit tokens into a working directory config file.
 
 ```bash
-# Interactive sign-in (prompts for URL, username, hidden password)
-./cryptkeeper-cli auth login
+# Browser sign-in (default — works with OIDC/SSO & local accounts)
+./cryptkeeper-cli auth login --url http://cryptkeeper.local
 
-# Sign in with URL and username (prompts for hidden password)
+# Headless username/password sign-in (prompts for hidden password)
 ./cryptkeeper-cli auth login --url http://cryptkeeper.local -u admin
 
 # Sign in with a machine Service Token (validated against server)
