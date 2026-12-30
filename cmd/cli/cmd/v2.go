@@ -336,7 +336,7 @@ func init() {
 	})
 	kvCmd.AddCommand(&cobra.Command{
 		Use:   "put <namespace-path> <key> <value>",
-		Short: "Create or update a secret in a namespace",
+		Short: "Create or update a secret. JSON objects/arrays are stored as multi-value secrets.",
 		Args:  cobra.ExactArgs(3),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			pathsRaw, err := doAPI("GET", "/paths", nil)

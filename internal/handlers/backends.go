@@ -16,7 +16,33 @@ func (h *Handler) ListBackendCatalog(w http.ResponseWriter, r *http.Request) {
 	respondWithJSON(w, backends.Catalog())
 }
 
+// syncBackendsFromDB ensures every HA pod's in-memory backend registry matches PostgreSQL.
+func (h *Handler) syncBackendsFromDB() {
+	if h.DB == nil || h.KMS == nil {
+		return
+	}
+	var records []models.KeyBackendRecord
+	if err := h.DB.Model(&records).Select(); err != nil {
+		return
+	}
+	dbIDs := make(map[string]bool, len(records))
+	for _, rec := range records {
+		dbIDs[rec.ID] = true
+		cfg, err := h.KMS.DecryptConfig(rec.EncryptedConfig)
+		if err != nil {
+			continue
+		}
+		_, _ = h.KMS.Registry().RegisterFromConfig(rec.ID, rec.Name, backends.BackendType(rec.Type), rec.Description, rec.TenantID, cfg)
+	}
+	for _, info := range h.KMS.Registry().List() {
+		if !info.BuiltIn && !dbIDs[info.ID] {
+			_ = h.KMS.Registry().Delete(info.ID)
+		}
+	}
+}
+
 func (h *Handler) ListBackends(w http.ResponseWriter, r *http.Request) {
+	h.syncBackendsFromDB()
 	respondWithJSON(w, h.KMS.Registry().List())
 }
 
@@ -82,7 +108,71 @@ func (h *Handler) CreateBackend(w http.ResponseWriter, r *http.Request) {
 	respondWithJSON(w, prov.Info())
 }
 
+func (h *Handler) UpdateBackend(w http.ResponseWriter, r *http.Request) {
+	id := mux.Vars(r)["id"]
+	var rec models.KeyBackendRecord
+	if err := h.DB.Model(&rec).Where("id = ?", id).First(); err != nil {
+		http.Error(w, "backend not found", http.StatusNotFound)
+		return
+	}
+	var body struct {
+		Name        string            `json:"name"`
+		Description string            `json:"description"`
+		TenantID    string            `json:"tenant_id"`
+		Config      map[string]string `json:"config"`
+	}
+	if err := decodeJSONBody(w, r, &body); err != nil {
+		return
+	}
+	existingCfg, _ := h.KMS.DecryptConfig(rec.EncryptedConfig)
+	if existingCfg == nil {
+		existingCfg = make(map[string]string)
+	}
+	for k, v := range body.Config {
+		// Empty secret fields keep the previously saved secret; non-empty values overwrite
+		if v != "" {
+			existingCfg[k] = v
+		}
+	}
+	if body.Name != "" {
+		rec.Name = body.Name
+	}
+	if body.TenantID != "" {
+		rec.TenantID = body.TenantID
+	}
+	rec.Description = body.Description
+
+	prov, err := h.KMS.Registry().RegisterFromConfig(rec.ID, rec.Name, backends.BackendType(rec.Type), rec.Description, rec.TenantID, existingCfg)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	encCfg, err := h.KMS.EncryptConfig(existingCfg)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	rec.PublicConfig = prov.Info().PublicConfig
+	rec.EncryptedConfig = encCfg
+	if _, err := h.DB.Model(&rec).WherePK().Update(); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	actor := actorFromRequest(r)
+	_ = h.logAction(actor, "kms_update_backend", &id, map[string]interface{}{
+		"name":      rec.Name,
+		"type":      rec.Type,
+		"tenant_id": rec.TenantID,
+	})
+	if h.Cluster != nil {
+		_ = h.Cluster.Broadcast(cluster.Event{Type: "backend_reload", Resource: id})
+	}
+	respondWithJSON(w, prov.Info())
+}
+
 func (h *Handler) TestBackend(w http.ResponseWriter, r *http.Request) {
+	h.syncBackendsFromDB()
 	id := mux.Vars(r)["id"]
 	healthy, msg := h.KMS.Registry().TestHealth(r.Context(), id)
 	respondWithJSON(w, map[string]interface{}{
@@ -93,6 +183,7 @@ func (h *Handler) TestBackend(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) DeleteBackend(w http.ResponseWriter, r *http.Request) {
+	h.syncBackendsFromDB()
 	id := mux.Vars(r)["id"]
 	if err := h.KMS.Registry().Delete(id); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)

@@ -52,6 +52,7 @@ func (h *Handler) CreateKMSKey(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Access denied by RBAC policy for KMS key "+req.Name, http.StatusForbidden)
 		return
 	}
+	h.syncBackendsFromDB()
 	key, err := h.KMS.CreateKey(req)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -222,6 +223,7 @@ func (h *Handler) RotateKMSKey(w http.ResponseWriter, r *http.Request) {
 	if !h.checkKMSKeyAccess(w, r, id, "rotate") {
 		return
 	}
+	h.syncBackendsFromDB()
 	actor := actorFromRequest(r)
 	key, err := h.KMS.RotateKey(id, actor)
 	if err != nil {
@@ -247,6 +249,7 @@ func (h *Handler) UpdateKMSKeyState(w http.ResponseWriter, r *http.Request) {
 	if err := decodeJSONBody(w, r, &body); err != nil {
 		return
 	}
+	h.syncBackendsFromDB()
 	actor := actorFromRequest(r)
 	key, err := h.KMS.SetKeyState(id, body.State, actor)
 	if err != nil {

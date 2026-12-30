@@ -24,7 +24,8 @@ type Secret struct {
 	LastRotatedAt    *time.Time `json:"last_rotated_at,omitempty"`
 	CreatedBy        string     `json:"created_by"`
 
-	Value string `pg:"-" json:"value"`
+	Value      string                 `pg:"-" json:"value"`
+	MultiValue map[string]interface{} `pg:"-" json:"multi_value,omitempty"`
 
 	Path          string `pg:"-" json:"path"`
 	KeyType       string `pg:"-" json:"key_type"`

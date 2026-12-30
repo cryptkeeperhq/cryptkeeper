@@ -54,6 +54,7 @@ type SecretResponse struct {
 	LastRotatedAt    *time.Time             `json:"last_rotated_at,omitempty"`
 	CreatedBy        string                 `json:"created_by"`
 	Value            string                 `json:"value"`
+	MultiValue       map[string]interface{} `json:"multi_value,omitempty"`
 	Path             string                 `json:"path"`
 	KeyType          string                 `json:"key_type"`
 	CreatedByUser    string                 `json:"created_by_user,omitempty"`
@@ -78,16 +79,18 @@ func dtoSecret(secret models.Secret) SecretResponse {
 		LastRotatedAt:    secret.LastRotatedAt,
 		CreatedBy:        secret.CreatedBy,
 		Value:            secret.Value,
+		MultiValue:       secret.MultiValue,
 		Path:             secret.Path,
 		KeyType:          secret.KeyType,
 		CreatedByUser:    secret.CreatedByUser,
 	}
+	attachParsedSecretValue(&response)
 	return response
 }
 
 func (h *Handler) CreateSecret(w http.ResponseWriter, r *http.Request) {
-	var req CreateSecretRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	req, err := decodeSecretRequest(w, r)
+	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -100,18 +103,14 @@ func (h *Handler) CreateSecret(w http.ResponseWriter, r *http.Request) {
 
 	userID := identity.GetID()
 
-	// Check if it's a multi-value secret
-	var value string
-	if req.IsMultiValue {
-		jsonValue, err := json.Marshal(req.MultiValue)
-		if err != nil {
-			http.Error(w, "Invalid multi-value data", http.StatusBadRequest)
-			return
-		}
-		value = string(jsonValue)
-	} else {
-		value = req.Value
+	payload, err := normalizeSecretPayload(req, true, true)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
 	}
+	value := payload.Value
+	req.Key = payload.Key
+	req.IsMultiValue = payload.IsMultiValue
 
 	if req.Path != "" {
 		path, err := db.GetPathByName(req.Path)
@@ -121,6 +120,10 @@ func (h *Handler) CreateSecret(w http.ResponseWriter, r *http.Request) {
 		}
 
 		req.PathID = path.ID
+	}
+	if req.PathID == "" {
+		http.Error(w, "path_id or path is required", http.StatusBadRequest)
+		return
 	}
 
 	// Proceed with creating the secret in the database
@@ -148,7 +151,7 @@ func (h *Handler) CreateSecret(w http.ResponseWriter, r *http.Request) {
 		secret.RotationInterval = duration.String()
 	}
 
-	secret, err := db.WriteSecret(userID, secret, h.CryptoOps)
+	secret, err = db.WriteSecret(userID, secret, h.CryptoOps)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -200,7 +203,7 @@ func (h *Handler) GetSecrets(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var responses []SecretResponse
+	responses := make([]SecretResponse, 0, len(secrets))
 	for _, secret := range secrets {
 		response := dtoSecret(secret)
 		responses = append(responses, response)
@@ -426,10 +429,8 @@ func (h *Handler) RotateSecret(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Query().Get("path")
 	key := r.URL.Query().Get("key")
 
-	// var request models.Secret
-	var request CreateSecretRequest
-
-	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+	request, err := decodeSecretRequest(w, r)
+	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -443,7 +444,6 @@ func (h *Handler) RotateSecret(w http.ResponseWriter, r *http.Request) {
 	userID := identity.GetID()
 
 	existingSecret, err := db.GetSecret(path, key, 0)
-
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusForbidden)
 		return
@@ -465,18 +465,13 @@ func (h *Handler) RotateSecret(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else {
-		// existingSecret.Value = request.Value
-		// var value string
-		if request.IsMultiValue {
-			jsonValue, err := json.Marshal(request.MultiValue)
-			if err != nil {
-				http.Error(w, "Invalid multi-value data", http.StatusBadRequest)
-				return
-			}
-			existingSecret.Value = string(jsonValue)
-		} else {
-			existingSecret.Value = request.Value
+		payload, err := normalizeSecretPayload(request, false, true)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
 		}
+		existingSecret.Value = payload.Value
+		existingSecret.IsMultiValue = payload.IsMultiValue
 	}
 
 	// if req.IsMultiValue {
@@ -586,7 +581,7 @@ func (h *Handler) GetSecretVersion(w http.ResponseWriter, r *http.Request) {
 	// 	decodedValue, _ := base64.StdEncoding.DecodeString(plaintextValue)
 	// 	secret.Value = string(decodedValue)
 	// } else {
-	secret.Value = string(plaintextValue)
+	secret.Value = plaintextValue
 	// }
 
 	// If the secret is a one-time secret, delete it after retrieving the value

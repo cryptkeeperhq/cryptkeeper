@@ -11,6 +11,7 @@ import {
   Zap,
   Building2,
   Activity,
+  Pencil,
 } from 'lucide-react';
 import { api } from '../api';
 import { BackendInfo, BackendTypeSpec, TenantItem } from '../types';
@@ -22,7 +23,8 @@ export const BackendsPage: React.FC = () => {
   const [showAdd, setShowAdd] = useState(false);
   const [showTenantForm, setShowTenantForm] = useState(false);
 
-  // New backend form
+  // New / Edit backend form
+  const [editingId, setEditingId] = useState<string | null>(null);
   const [selectedType, setSelectedType] = useState('aws-kms');
   const [name, setName] = useState('');
   const [desc, setDesc] = useState('');
@@ -57,26 +59,63 @@ export const BackendsPage: React.FC = () => {
 
   const currentSpec = catalog.find((s) => s.type === selectedType);
 
-  const handleCreateBackend = async (e: React.FormEvent) => {
+  const openCreateForm = () => {
+    setEditingId(null);
+    setSelectedType('aws-kms');
+    setName('');
+    setDesc('');
+    setTenantId('default');
+    setCfgValues({});
+    setShowAdd(true);
+  };
+
+  const openEditForm = (b: BackendInfo) => {
+    setEditingId(b.id);
+    setSelectedType(b.type);
+    setName(b.name);
+    setDesc(b.description || '');
+    setTenantId(b.tenant_id || 'default');
+    setCfgValues({ ...(b.public_config || {}) });
+    setShowAdd(true);
+    setError('');
+    setNotice('');
+  };
+
+  const handleSaveBackend = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
     setNotice('');
     try {
-      const created = await api.post<BackendInfo>('/kms/backends', {
-        name,
-        type: selectedType,
-        description: desc,
-        tenant_id: tenantId,
-        config: cfgValues,
-      });
-      setName('');
-      setDesc('');
-      setCfgValues({});
-      setShowAdd(false);
-      setNotice(`Registered ${created.type} backend "${created.name}" (credentials AES-256-GCM encrypted at rest)`);
+      if (editingId) {
+        const updated = await api.put<BackendInfo>(`/kms/backends/${editingId}`, {
+          name,
+          description: desc,
+          tenant_id: tenantId,
+          config: cfgValues,
+        });
+        setEditingId(null);
+        setName('');
+        setDesc('');
+        setCfgValues({});
+        setShowAdd(false);
+        setNotice(`Updated ${updated.type} backend "${updated.name}"`);
+      } else {
+        const created = await api.post<BackendInfo>('/kms/backends', {
+          name,
+          type: selectedType,
+          description: desc,
+          tenant_id: tenantId,
+          config: cfgValues,
+        });
+        setName('');
+        setDesc('');
+        setCfgValues({});
+        setShowAdd(false);
+        setNotice(`Registered ${created.type} backend "${created.name}" (credentials AES-256-GCM encrypted at rest)`);
+      }
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to register backend');
+      setError(err instanceof Error ? err.message : 'Failed to save backend');
     }
   };
 
@@ -152,7 +191,7 @@ export const BackendsPage: React.FC = () => {
             <Building2 className="w-4 h-4 text-indigo-400" /> New Tenant
           </button>
           <button
-            onClick={() => setShowAdd((v) => !v)}
+            onClick={() => (showAdd ? setShowAdd(false) : openCreateForm())}
             className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-medium text-white flex items-center gap-2"
           >
             <Plus className="w-4 h-4" /> Add Storage Backend
@@ -171,37 +210,41 @@ export const BackendsPage: React.FC = () => {
         </div>
       )}
 
-      {/* Add Backend Wizard */}
+      {/* Add / Edit Backend Form */}
       {showAdd && (
         <form
-          onSubmit={handleCreateBackend}
+          onSubmit={handleSaveBackend}
           className="bg-slate-900 border border-indigo-500/30 rounded-2xl p-6 space-y-5 shadow-xl"
         >
-          <h3 className="text-base font-semibold text-white">Connect Key Storage / HSM / Cloud KMS Backend</h3>
+          <h3 className="text-base font-semibold text-white">
+            {editingId ? `Edit Backend: ${name}` : 'Connect Key Storage / HSM / Cloud KMS Backend'}
+          </h3>
 
-          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2">
-            {catalog.map((spec) => (
-              <button
-                key={spec.type}
-                type="button"
-                onClick={() => {
-                  setSelectedType(spec.type);
-                  setCfgValues({});
-                }}
-                className={`p-2.5 rounded-xl border text-left transition ${
-                  selectedType === spec.type
-                    ? 'bg-indigo-600/20 border-indigo-500 text-white'
-                    : 'bg-slate-950 border-slate-800 text-slate-400 hover:border-slate-700'
-                }`}
-              >
-                <div className="flex items-center gap-1.5 mb-1">
-                  {iconForType(spec.type)}
-                  <span className="text-[11px] font-semibold uppercase">{spec.category}</span>
-                </div>
-                <div className="text-xs font-medium leading-tight">{spec.display_name}</div>
-              </button>
-            ))}
-          </div>
+          {!editingId && (
+            <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2">
+              {catalog.map((spec) => (
+                <button
+                  key={spec.type}
+                  type="button"
+                  onClick={() => {
+                    setSelectedType(spec.type);
+                    setCfgValues({});
+                  }}
+                  className={`p-2.5 rounded-xl border text-left transition ${
+                    selectedType === spec.type
+                      ? 'bg-indigo-600/20 border-indigo-500 text-white'
+                      : 'bg-slate-950 border-slate-800 text-slate-400 hover:border-slate-700'
+                  }`}
+                >
+                  <div className="flex items-center gap-1.5 mb-1">
+                    {iconForType(spec.type)}
+                    <span className="text-[11px] font-semibold uppercase">{spec.category}</span>
+                  </div>
+                  <div className="text-xs font-medium leading-tight">{spec.display_name}</div>
+                </button>
+              ))}
+            </div>
+          )}
 
           {currentSpec && (
             <p className="text-xs text-slate-400 bg-slate-950/70 border border-slate-800 rounded-lg p-3">
@@ -256,8 +299,8 @@ export const BackendsPage: React.FC = () => {
                   </label>
                   <input
                     type={f.secret ? 'password' : 'text'}
-                    required={f.required}
-                    placeholder={f.placeholder}
+                    required={f.required && !(editingId && f.secret)}
+                    placeholder={editingId && f.secret ? 'Leave blank to keep existing secret' : f.placeholder}
                     value={cfgValues[f.key] || ''}
                     onChange={(e) =>
                       setCfgValues((prev) => ({ ...prev, [f.key]: e.target.value }))
@@ -272,7 +315,10 @@ export const BackendsPage: React.FC = () => {
           <div className="flex justify-end gap-2">
             <button
               type="button"
-              onClick={() => setShowAdd(false)}
+              onClick={() => {
+                setShowAdd(false);
+                setEditingId(null);
+              }}
               className="px-4 py-2 rounded-lg bg-slate-800 text-slate-300 text-sm"
             >
               Cancel
@@ -281,7 +327,7 @@ export const BackendsPage: React.FC = () => {
               type="submit"
               className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-medium"
             >
-              Save &amp; Register Backend
+              {editingId ? 'Save Changes' : 'Save & Register Backend'}
             </button>
           </div>
         </form>
@@ -407,12 +453,22 @@ export const BackendsPage: React.FC = () => {
                   {testingId === b.id ? 'Testing...' : 'Test Health'}
                 </button>
                 {!b.built_in && (
-                  <button
-                    onClick={() => handleDelete(b.id)}
-                    className="p-1.5 rounded-lg text-slate-500 hover:text-red-400 hover:bg-red-500/10"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
+                  <div className="flex items-center gap-1">
+                    <button
+                      onClick={() => openEditForm(b)}
+                      title="Edit backend"
+                      className="p-1.5 rounded-lg text-slate-400 hover:text-indigo-400 hover:bg-indigo-500/10"
+                    >
+                      <Pencil className="w-4 h-4" />
+                    </button>
+                    <button
+                      onClick={() => handleDelete(b.id)}
+                      title="Delete backend"
+                      className="p-1.5 rounded-lg text-slate-500 hover:text-red-400 hover:bg-red-500/10"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
                 )}
               </div>
             </div>

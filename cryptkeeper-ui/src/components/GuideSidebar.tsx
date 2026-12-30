@@ -192,6 +192,10 @@ const GUIDES: Record<string, GuideContent> = {
         heading: 'Why Separate from KMS & PKI?',
         body: 'Secrets Vault focuses purely on static/versioned KV secrets, while cryptographic keys live in KMS & PQC Keys and X.509 certificates live in PKI & Sub-CAs.',
       },
+      {
+        heading: 'Text, Key/Value, and JSON',
+        body: 'A secret can be a single string, a set of named fields, or a JSON object/array. Editing writes a new encrypted version; previous versions stay in history.',
+      },
     ],
     nudge: {
       label: 'Generate an API token for apps',

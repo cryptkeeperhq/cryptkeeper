@@ -1,9 +1,12 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { FolderKey, Plus, Eye, EyeOff, AlertCircle, CheckCircle2, RefreshCw, Trash2, Radio, Search, Copy, Tag } from 'lucide-react';
+import { FolderKey, Plus, Eye, EyeOff, AlertCircle, CheckCircle2, RefreshCw, Trash2, Radio, Search, Copy, Tag, Pencil } from 'lucide-react';
 import { api } from '../api';
 import { SecretItem, SecretPath } from '../types';
 import { TablePagination } from '../components/TablePagination';
 import { TagEditor } from '../components/TagEditor';
+import { SlideOverDrawer } from '../components/SlideOverDrawer';
+import { SecretEditor, SecretEditorSave } from '../components/SecretEditor';
+import { formatSecretDisplay, secretKindLabel } from '../secretValue';
 
 interface SyncRule {
   id: string;
@@ -86,10 +89,10 @@ export const SecretsPage: React.FC = () => {
   const [showPathForm, setShowPathForm] = useState(false);
   const [pathName, setPathName] = useState('/projects/app');
 
-  // Create secret
-  const [showSecretForm, setShowSecretForm] = useState(false);
-  const [secretKey, setSecretKey] = useState('');
-  const [secretValue, setSecretValue] = useState('');
+  const [editorOpen, setEditorOpen] = useState(false);
+  const [editingSecret, setEditingSecret] = useState<SecretItem | null>(null);
+  const [editorValue, setEditorValue] = useState('');
+  const [editorSaving, setEditorSaving] = useState(false);
 
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
@@ -159,23 +162,56 @@ export const SecretsPage: React.FC = () => {
     }
   };
 
-  const handleCreateSecret = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const openCreateEditor = () => {
+    setEditingSecret(null);
+    setEditorValue('');
+    setEditorOpen(true);
+  };
+
+  const openEditEditor = async (s: SecretItem) => {
+    setError('');
+    try {
+      const val = await fetchDecryptedValue(s);
+      setEditingSecret(s);
+      setEditorValue(val);
+      setEditorOpen(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : `Failed to load "${s.key}" for editing`);
+    }
+  };
+
+  const handleSaveSecret = async (payload: SecretEditorSave) => {
     if (!selectedPath) return;
     setError('');
+    setEditorSaving(true);
     try {
       await api.post(`/secrets?path=${encodeURIComponent(selectedPath.path)}`, {
         path_id: selectedPath.id,
-        key: secretKey,
-        value: secretValue,
+        key: payload.key,
+        value: payload.value,
+        is_multi_value: payload.isMultiValue,
+        multi_value: payload.multiValue,
       });
-      setSecretKey('');
-      setSecretValue('');
-      setShowSecretForm(false);
-      setNotice(`Stored secret "${secretKey}" in ${selectedPath.path}`);
+      setEditorOpen(false);
+      setEditingSecret(null);
+      setEditorValue('');
+      setDecryptedValues((prev) => {
+        const next = { ...prev };
+        if (editingSecret) delete next[editingSecret.id];
+        return next;
+      });
+      setNotice(
+        editingSecret
+          ? `Updated secret "${payload.key}" in ${selectedPath.path}`
+          : `Stored secret "${payload.key}" in ${selectedPath.path}`
+      );
       await loadSecrets(selectedPath);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to write secret (ensure policy grants create)');
+      const message = err instanceof Error ? err.message : 'Failed to write secret (ensure policy grants create)';
+      setError(message);
+      throw err instanceof Error ? err : new Error(message);
+    } finally {
+      setEditorSaving(false);
     }
   };
 
@@ -337,7 +373,8 @@ export const SecretsPage: React.FC = () => {
                     onClick={() => {
                       setSelectedPath(p);
                       setShowSyncForm(false);
-                      setShowSecretForm(false);
+                      setEditorOpen(false);
+                      setEditingSecret(null);
                       setSecretPage(1);
                     }}
                     className={`w-full px-3 py-2 rounded-lg flex items-center justify-between text-left transition ${
@@ -406,7 +443,7 @@ export const SecretsPage: React.FC = () => {
 
                 {nsTab === 'secrets' && (
                   <button
-                    onClick={() => setShowSecretForm((v) => !v)}
+                    onClick={openCreateEditor}
                     className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-medium text-white flex items-center gap-1.5"
                   >
                     <Plus className="w-3.5 h-3.5" /> Add Secret
@@ -439,38 +476,6 @@ export const SecretsPage: React.FC = () => {
                 </div>
               </div>
 
-              {showSecretForm && selectedPath && (
-                <form
-                  onSubmit={handleCreateSecret}
-                  className="m-4 p-4 rounded-xl bg-slate-950 border border-slate-800 grid grid-cols-1 md:grid-cols-2 gap-3"
-                >
-                  <input
-                    type="text"
-                    required
-                    placeholder="Key (e.g. DB_PASSWORD)"
-                    value={secretKey}
-                    onChange={(e) => setSecretKey(e.target.value)}
-                    className="px-3 py-2 bg-slate-900 border border-slate-800 rounded-lg text-sm text-white"
-                  />
-                  <input
-                    type="password"
-                    required
-                    placeholder="Secret Value"
-                    value={secretValue}
-                    onChange={(e) => setSecretValue(e.target.value)}
-                    className="px-3 py-2 bg-slate-900 border border-slate-800 rounded-lg text-sm text-white"
-                  />
-                  <div className="md:col-span-2 flex justify-end gap-2">
-                    <button
-                      type="submit"
-                      className="px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-medium text-white"
-                    >
-                      Save Secret
-                    </button>
-                  </div>
-                </form>
-              )}
-
               {filteredSecrets.length === 0 ? (
                 <p className="text-sm text-slate-500 py-12 text-center">
                   No secrets in this namespace yet.
@@ -481,6 +486,7 @@ export const SecretsPage: React.FC = () => {
                     <thead>
                       <tr className="border-b border-slate-800/80 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
                         <th className="py-3 px-5">Secret Key</th>
+                        <th className="py-3 px-4">Type</th>
                         <th className="py-3 px-4">Value</th>
                         <th className="py-3 px-4">Version</th>
                         <th className="py-3 px-5 text-right">Actions</th>
@@ -490,11 +496,19 @@ export const SecretsPage: React.FC = () => {
                       {pagedSecrets.map((s) => (
                         <tr key={s.id} className="hover:bg-slate-800/40 transition">
                           <td className="py-3 px-5 font-medium text-sm text-white">{s.key}</td>
+                          <td className="py-3 px-4">
+                            <span className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 text-[10px] uppercase tracking-wide">
+                              {secretKindLabel({
+                                is_multi_value: s.is_multi_value,
+                                value: revealed[s.id] ? decryptedValues[s.id] : undefined,
+                              })}
+                            </span>
+                          </td>
                           <td className="py-3 px-4 text-slate-400">
                             {revealed[s.id] ? (
-                              <code className="text-emerald-400 text-xs break-all">
-                                {decryptedValues[s.id] ?? s.value ?? ''}
-                              </code>
+                              <pre className="text-emerald-400 text-xs break-all whitespace-pre-wrap font-mono max-w-xl">
+                                {formatSecretDisplay(decryptedValues[s.id] ?? s.value ?? '')}
+                              </pre>
                             ) : (
                               '••••••••••••'
                             )}
@@ -515,6 +529,13 @@ export const SecretsPage: React.FC = () => {
                                 className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800"
                               >
                                 <Copy className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                onClick={() => openEditEditor(s)}
+                                title="Edit secret"
+                                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800"
+                              >
+                                <Pencil className="w-3.5 h-3.5" />
                               </button>
                               <button
                                 onClick={() => handleDeleteSecret(s)}
@@ -649,6 +670,36 @@ export const SecretsPage: React.FC = () => {
           )}
         </div>
       </div>
+
+      <SlideOverDrawer
+        open={editorOpen && !!selectedPath}
+        onClose={() => {
+          setEditorOpen(false);
+          setEditingSecret(null);
+          setEditorValue('');
+        }}
+        title={editingSecret ? `Edit ${editingSecret.key}` : 'Add Secret'}
+        subtitle={
+          selectedPath
+            ? `${selectedPath.path}${editingSecret ? ` · current v${editingSecret.version}` : ''}`
+            : undefined
+        }
+      >
+        <SecretEditor
+          key={editingSecret?.id || 'create'}
+          mode={editingSecret ? 'edit' : 'create'}
+          initialKey={editingSecret?.key}
+          initialValue={editorValue}
+          initialMultiValue={editingSecret?.is_multi_value}
+          saving={editorSaving}
+          onCancel={() => {
+            setEditorOpen(false);
+            setEditingSecret(null);
+            setEditorValue('');
+          }}
+          onSave={handleSaveSecret}
+        />
+      </SlideOverDrawer>
     </div>
   );
 };

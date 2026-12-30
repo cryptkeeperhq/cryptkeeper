@@ -98,6 +98,8 @@ export interface SecretItem {
   key: string;
   value?: string;
   version: number;
+  is_multi_value?: boolean;
+  multi_value?: Record<string, unknown>;
   created_at?: string;
   updated_at?: string;
 }

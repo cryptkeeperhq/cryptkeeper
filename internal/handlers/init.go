@@ -153,14 +153,26 @@ func Init(config *config.Config) *Handler {
 	// Initialize OASIS KMIP 1.4/2.1 Server (strict mTLS backed dynamically by CryptKeeper PKI Sub-CAs)
 	var kmipServer *kmip.Server
 	if config.KMIP.Enabled {
-		kmipServer = kmip.NewServer(kmip.ServerConfig{
+		kmipCfg := kmip.ServerConfig{
 			Addr:             fmt.Sprintf("%s:%d", config.KMIP.Host, config.KMIP.Port),
 			CertFile:         config.KMIP.CertFile,
 			KeyFile:          config.KMIP.KeyFile,
 			CAFile:           config.KMIP.CaFile,
 			RequireClient:    config.KMIP.RequireClientCert,
 			VerifyClientCert: pkiSvc.VerifyClientCertChain,
-		}, kmsSvc, walLog, config.Logger)
+		}
+		// Prefer a server certificate issued by CryptKeeper's own PKI over the
+		// static cert files, so KMIP clients verify the server against the same
+		// CA chain that issued their client certificates (the closed trust loop).
+		// Falls back to the configured files when no active intermediate exists
+		// yet (fresh install, PKI not set up yet).
+		if serverCert, certErr := issueKMIPServerCert(config, pkiSvc); certErr == nil {
+			kmipCfg.TLSConfig = buildKMIPTLSConfig(config, pkiSvc, serverCert)
+			config.Logger.Info("KMIP server certificate issued by CryptKeeper PKI")
+		} else {
+			config.Logger.Warn("KMIP: could not issue server certificate from PKI; falling back to configured cert files", "error", certErr)
+		}
+		kmipServer = kmip.NewServer(kmipCfg, kmsSvc, walLog, config.Logger)
 	}
 
 	webhookDisp := webhooks.NewDispatcher(db)
@@ -334,6 +346,7 @@ func (h *Handler) NewHandler() *mux.Router {
 	kmsRouter.Handle("/backends/catalog", http.HandlerFunc(h.ListBackendCatalog)).Methods("GET")
 	kmsRouter.Handle("/backends", http.HandlerFunc(h.ListBackends)).Methods("GET")
 	kmsRouter.Handle("/backends", h.RequirePermission("system", "admin", http.HandlerFunc(h.CreateBackend))).Methods("POST")
+	kmsRouter.Handle("/backends/{id}", h.RequirePermission("system", "admin", http.HandlerFunc(h.UpdateBackend))).Methods("PUT")
 	kmsRouter.Handle("/backends/{id}/test", h.RequirePermission("system", "admin", http.HandlerFunc(h.TestBackend))).Methods("POST")
 	kmsRouter.Handle("/backends/{id}", h.RequirePermission("system", "admin", http.HandlerFunc(h.DeleteBackend))).Methods("DELETE")
 	kmsRouter.Handle("/keys", http.HandlerFunc(h.ListKMSKeys)).Methods("GET")

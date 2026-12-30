@@ -16,6 +16,8 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -178,6 +180,7 @@ type AWSKMSProvider struct {
 	info              Info
 	region            string
 	keyID             string
+	awsProfile        string
 	accessKeyID       string
 	secretAccessKey   string
 	sessionToken      string
@@ -189,6 +192,9 @@ type AWSKMSProvider struct {
 
 func NewAWSKMSProvider(info Info, cfg map[string]string) (*AWSKMSProvider, error) {
 	region := cfg["region"]
+	if region == "" {
+		region = os.Getenv("AWS_REGION")
+	}
 	if region == "" {
 		region = "us-east-1"
 	}
@@ -205,6 +211,7 @@ func NewAWSKMSProvider(info Info, cfg map[string]string) (*AWSKMSProvider, error
 	}
 	info.PublicConfig = map[string]string{
 		"region":              region,
+		"aws_profile":         cfg["aws_profile"],
 		"key_id":              cfg["key_id"],
 		"endpoint":            endpoint,
 		"pending_window_days": fmt.Sprintf("%d", pendingDays),
@@ -216,6 +223,7 @@ func NewAWSKMSProvider(info Info, cfg map[string]string) (*AWSKMSProvider, error
 		info:              info,
 		region:            region,
 		keyID:             cfg["key_id"],
+		awsProfile:        strings.TrimSpace(cfg["aws_profile"]),
 		accessKeyID:       cfg["access_key_id"],
 		secretAccessKey:   cfg["secret_access_key"],
 		sessionToken:      cfg["session_token"],
@@ -226,11 +234,78 @@ func NewAWSKMSProvider(info Info, cfg map[string]string) (*AWSKMSProvider, error
 	}, nil
 }
 
+// loadAWSProfileCreds parses standard ~/.aws/credentials (or AWS_SHARED_CREDENTIALS_FILE) for [profile].
+func loadAWSProfileCreds(profile string) (ak, sk, st string) {
+	if profile == "" {
+		profile = os.Getenv("AWS_PROFILE")
+	}
+	if profile == "" {
+		profile = "default"
+	}
+	credPath := os.Getenv("AWS_SHARED_CREDENTIALS_FILE")
+	if credPath == "" {
+		if home, err := os.UserHomeDir(); err == nil {
+			credPath = filepath.Join(home, ".aws", "credentials")
+		}
+	}
+	raw, err := os.ReadFile(credPath)
+	if err != nil {
+		return "", "", ""
+	}
+	inSection := false
+	for _, line := range strings.Split(string(raw), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
+			continue
+		}
+		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
+			sec := strings.TrimSpace(line[1 : len(line)-1])
+			inSection = (sec == profile)
+			continue
+		}
+		if !inSection {
+			continue
+		}
+		parts := strings.SplitN(line, "=", 2)
+		if len(parts) != 2 {
+			continue
+		}
+		k := strings.ToLower(strings.TrimSpace(parts[0]))
+		v := strings.TrimSpace(parts[1])
+		switch k {
+		case "aws_access_key_id":
+			ak = v
+		case "aws_secret_access_key":
+			sk = v
+		case "aws_session_token":
+			st = v
+		}
+	}
+	return ak, sk, st
+}
+
+func (p *AWSKMSProvider) resolveCreds() (ak, sk, st string, err error) {
+	ak, sk, st = p.accessKeyID, p.secretAccessKey, p.sessionToken
+	if ak != "" && sk != "" {
+		return ak, sk, st, nil
+	}
+	// Try AWS CLI profile (~/.aws/credentials)
+	if pAk, pSk, pSt := loadAWSProfileCreds(p.awsProfile); pAk != "" && pSk != "" {
+		return pAk, pSk, pSt, nil
+	}
+	// Fallback to standard AWS environment variables
+	if eAk, eSk := os.Getenv("AWS_ACCESS_KEY_ID"), os.Getenv("AWS_SECRET_ACCESS_KEY"); eAk != "" && eSk != "" {
+		return eAk, eSk, os.Getenv("AWS_SESSION_TOKEN"), nil
+	}
+	return "", "", "", errors.New("aws-kms: credentials required (configure access_key_id/secret_access_key, mount ~/.aws/credentials with aws_profile, or set AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY)")
+}
+
 func (p *AWSKMSProvider) Info() Info { return p.info }
 
 func (p *AWSKMSProvider) doAWSRequest(ctx context.Context, target string, payload map[string]interface{}) (map[string]interface{}, error) {
-	if p.accessKeyID == "" || p.secretAccessKey == "" {
-		return nil, errors.New("aws-kms: access_key_id and secret_access_key are required")
+	ak, sk, st, err := p.resolveCreds()
+	if err != nil {
+		return nil, err
 	}
 	bodyBytes, err := json.Marshal(payload)
 	if err != nil {
@@ -251,16 +326,16 @@ func (p *AWSKMSProvider) doAWSRequest(ctx context.Context, target string, payloa
 	req.Header.Set("X-Amz-Target", target)
 	req.Header.Set("X-Amz-Date", amzDate)
 	req.Header.Set("Host", host)
-	if p.sessionToken != "" {
-		req.Header.Set("X-Amz-Security-Token", p.sessionToken)
+	if st != "" {
+		req.Header.Set("X-Amz-Security-Token", st)
 	}
 
-	// AWS Signature Version 4 (supports both static IAM keys and STS session tokens)
+	// AWS Signature Version 4 (supports static keys, ~/.aws/credentials profiles, and STS session tokens)
 	payloadHash := sha256Hex(bodyBytes)
 	canonicalHeaders := fmt.Sprintf("content-type:application/x-amz-json-1.1\nhost:%s\nx-amz-date:%s\n", host, amzDate)
 	signedHeaders := "content-type;host;x-amz-date"
-	if p.sessionToken != "" {
-		canonicalHeaders += fmt.Sprintf("x-amz-security-token:%s\n", p.sessionToken)
+	if st != "" {
+		canonicalHeaders += fmt.Sprintf("x-amz-security-token:%s\n", st)
 		signedHeaders += ";x-amz-security-token"
 	}
 	canonicalHeaders += fmt.Sprintf("x-amz-target:%s\n", target)
@@ -269,14 +344,14 @@ func (p *AWSKMSProvider) doAWSRequest(ctx context.Context, target string, payloa
 	credentialScope := fmt.Sprintf("%s/%s/kms/aws4_request", dateStamp, p.region)
 	stringToSign := fmt.Sprintf("AWS4-HMAC-SHA256\n%s\n%s\n%s", amzDate, credentialScope, sha256Hex([]byte(canonicalRequest)))
 
-	kDate := hmacSHA256([]byte("AWS4"+p.secretAccessKey), dateStamp)
+	kDate := hmacSHA256([]byte("AWS4"+sk), dateStamp)
 	kRegion := hmacSHA256(kDate, p.region)
 	kService := hmacSHA256(kRegion, "kms")
 	kSigning := hmacSHA256(kService, "aws4_request")
 	sig := hex.EncodeToString(hmacSHA256(kSigning, stringToSign))
 
 	req.Header.Set("Authorization", fmt.Sprintf("AWS4-HMAC-SHA256 Credential=%s/%s, SignedHeaders=%s, Signature=%s",
-		p.accessKeyID, credentialScope, signedHeaders, sig))
+		ak, credentialScope, signedHeaders, sig))
 
 	resp, err := p.httpClient.Do(req)
 	if err != nil {

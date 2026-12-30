@@ -43,6 +43,7 @@ const PAGE_SUGGESTIONS: Record<string, { label: string; cmd: string }[]> = {
     { label: 'List Namespaces', cmd: 'secrets paths' },
     { label: 'List Secrets', cmd: 'secrets list /projects/foo' },
     { label: 'Put Secret', cmd: 'secrets put /projects/foo demo_key hello123' },
+    { label: 'Put JSON Secret', cmd: 'secrets put /projects/foo db {"username":"app","password":"s3cr3t"}' },
     { label: 'Get Secret', cmd: 'secrets get /projects/foo bar' },
     { label: 'Delete Secret', cmd: 'secrets delete /projects/foo demo_key' },
   ],
