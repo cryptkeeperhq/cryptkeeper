@@ -245,6 +245,38 @@ func (p *AWSKMSProvider) DestroyCloudKey(ctx context.Context, externalID, _ stri
 	return err
 }
 
+func (p *AWSKMSProvider) EncryptWithCloudKey(ctx context.Context, externalID, _ string, plaintext, aad []byte) ([]byte, error) {
+	payload := map[string]interface{}{
+		"KeyId":     externalID,
+		"Plaintext": base64.StdEncoding.EncodeToString(plaintext),
+	}
+	if len(aad) > 0 {
+		payload["EncryptionContext"] = map[string]string{"aad": base64.StdEncoding.EncodeToString(aad)}
+	}
+	out, err := p.doAWSRequest(ctx, "TrentService.Encrypt", payload)
+	if err != nil {
+		return nil, err
+	}
+	ctB64, _ := out["CiphertextBlob"].(string)
+	return base64.StdEncoding.DecodeString(ctB64)
+}
+
+func (p *AWSKMSProvider) DecryptWithCloudKey(ctx context.Context, externalID, _ string, ciphertext, aad []byte) ([]byte, error) {
+	payload := map[string]interface{}{
+		"KeyId":          externalID,
+		"CiphertextBlob": base64.StdEncoding.EncodeToString(ciphertext),
+	}
+	if len(aad) > 0 {
+		payload["EncryptionContext"] = map[string]string{"aad": base64.StdEncoding.EncodeToString(aad)}
+	}
+	out, err := p.doAWSRequest(ctx, "TrentService.Decrypt", payload)
+	if err != nil {
+		return nil, err
+	}
+	ptB64, _ := out["Plaintext"].(string)
+	return base64.StdEncoding.DecodeString(ptB64)
+}
+
 // ============================================================================
 // Azure Key Vault & Managed HSM CloudKeyProvisioner (Azure Blob Storage CMK)
 // ============================================================================
@@ -401,4 +433,36 @@ func (p *AzureProvider) DestroyCloudKey(ctx context.Context, externalID, _ strin
 	endpoint := fmt.Sprintf("%s/keys/%s?api-version=7.4", p.vaultURL, url.PathEscape(externalID))
 	_, err := p.doAzureRequest(ctx, http.MethodDelete, endpoint, nil)
 	return err
+}
+
+func (p *AzureProvider) EncryptWithCloudKey(ctx context.Context, externalID, externalURI string, plaintext, _ []byte) ([]byte, error) {
+	target := externalURI
+	if target == "" {
+		target = fmt.Sprintf("%s/keys/%s", p.vaultURL, url.PathEscape(externalID))
+	}
+	out, err := p.doAzureRequest(ctx, http.MethodPost, target+"/encrypt?api-version=7.4", map[string]string{
+		"alg":   "RSA-OAEP-256",
+		"value": base64.RawURLEncoding.EncodeToString(plaintext),
+	})
+	if err != nil {
+		return nil, err
+	}
+	val, _ := out["value"].(string)
+	return base64.RawURLEncoding.DecodeString(val)
+}
+
+func (p *AzureProvider) DecryptWithCloudKey(ctx context.Context, externalID, externalURI string, ciphertext, _ []byte) ([]byte, error) {
+	target := externalURI
+	if target == "" {
+		target = fmt.Sprintf("%s/keys/%s", p.vaultURL, url.PathEscape(externalID))
+	}
+	out, err := p.doAzureRequest(ctx, http.MethodPost, target+"/decrypt?api-version=7.4", map[string]string{
+		"alg":   "RSA-OAEP-256",
+		"value": base64.RawURLEncoding.EncodeToString(ciphertext),
+	})
+	if err != nil {
+		return nil, err
+	}
+	val, _ := out["value"].(string)
+	return base64.RawURLEncoding.DecodeString(val)
 }

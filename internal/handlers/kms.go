@@ -280,6 +280,7 @@ func (h *Handler) KMSEncrypt(w http.ResponseWriter, r *http.Request) {
 	if err := decodeJSONBody(w, r, &body); err != nil {
 		return
 	}
+	h.syncBackendsFromDB()
 	ct, ver, err := h.KMS.Encrypt(id, []byte(body.Plaintext), []byte(body.AAD))
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -303,6 +304,7 @@ func (h *Handler) KMSDecrypt(w http.ResponseWriter, r *http.Request) {
 	if err := decodeJSONBody(w, r, &body); err != nil {
 		return
 	}
+	h.syncBackendsFromDB()
 	pt, err := h.KMS.Decrypt(id, body.Ciphertext, []byte(body.AAD))
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)

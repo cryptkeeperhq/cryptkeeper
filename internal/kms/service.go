@@ -854,6 +854,21 @@ func (s *Service) Encrypt(idOrName string, plaintext, aad []byte) (string, int, 
 	if key.State != models.KeyStateActive {
 		return "", 0, fmt.Errorf("%w: state is %s", ErrKeyNotActive, key.State)
 	}
+	if key.KeyMode == "cloud-native" || key.KeyMode == "cloud-byok" {
+		prov, err := s.registry.Get(key.BackendID)
+		if err != nil {
+			return "", 0, err
+		}
+		provisioner, ok := prov.(backends.CloudKeyProvisioner)
+		if !ok {
+			return "", 0, fmt.Errorf("kms: backend %q does not support cloud CMK encrypt", key.BackendID)
+		}
+		ct, err := provisioner.EncryptWithCloudKey(context.Background(), key.ExternalKeyID, key.ExternalRef, plaintext, aad)
+		if err != nil {
+			return "", 0, err
+		}
+		return fmt.Sprintf("ck:v%d:%s", key.CurrentVersion, base64.StdEncoding.EncodeToString(ct)), key.CurrentVersion, nil
+	}
 	ver, err := st.GetVersion(key.ID, key.CurrentVersion)
 	if err != nil {
 		return "", 0, err
@@ -895,6 +910,18 @@ func (s *Service) Decrypt(idOrName, ciphertext string, aad []byte) ([]byte, erro
 	rawCT, err := base64.StdEncoding.DecodeString(rawB64)
 	if err != nil {
 		return nil, fmt.Errorf("kms: decode ciphertext: %w", err)
+	}
+
+	if key.KeyMode == "cloud-native" || key.KeyMode == "cloud-byok" {
+		prov, err := s.registry.Get(key.BackendID)
+		if err != nil {
+			return nil, err
+		}
+		provisioner, ok := prov.(backends.CloudKeyProvisioner)
+		if !ok {
+			return nil, fmt.Errorf("kms: backend %q does not support cloud CMK decrypt", key.BackendID)
+		}
+		return provisioner.DecryptWithCloudKey(context.Background(), key.ExternalKeyID, key.ExternalRef, rawCT, aad)
 	}
 
 	ver, err := st.GetVersion(key.ID, version)

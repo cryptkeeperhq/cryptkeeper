@@ -712,7 +712,7 @@ export const KmsPage: React.FC = () => {
                   </span>
                   <button
                     onClick={() => copyText(selected.external_ref!, 'Cloud Key ARN / URL')}
-                    className="px-2 py-0.5 rounded bg-cyan-500/20 hover:bg-cyan-500/30 text-[11px] text-cyan-200 flex items-center gap-1"
+                    className="px-2.5 py-1 rounded-md bg-indigo-600 hover:bg-indigo-500 text-[11px] font-medium text-white flex items-center gap-1"
                   >
                     <Copy className="w-3 h-3" /> Copy ARN / URL
                   </button>

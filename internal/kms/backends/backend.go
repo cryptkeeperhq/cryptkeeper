@@ -106,4 +106,6 @@ type CloudKeyProvisioner interface {
 	RotateCloudKey(ctx context.Context, externalID, keyName, mode string, byokMaterial []byte) (*CloudKeyResult, error)
 	SetCloudKeyEnabled(ctx context.Context, externalID, externalURI string, enabled bool) error
 	DestroyCloudKey(ctx context.Context, externalID, externalURI, mode string, purgeOnly bool) error
+	EncryptWithCloudKey(ctx context.Context, externalID, externalURI string, plaintext, aad []byte) ([]byte, error)
+	DecryptWithCloudKey(ctx context.Context, externalID, externalURI string, ciphertext, aad []byte) ([]byte, error)
 }
