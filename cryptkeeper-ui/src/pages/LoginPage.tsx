@@ -232,7 +232,7 @@ export const LoginPage: React.FC<Props> = ({ onAuthenticated }) => {
             ) : (
               <div className="text-center text-xs text-slate-500 py-1.5 px-3 rounded-lg bg-slate-950/60 border border-slate-800/80">
                 Sign in with an admin account and configure Entra ID, Okta, or Google under{' '}
-                <span className="text-indigo-400 font-medium">Access &amp; RBAC → OIDC / SSO</span> to enable SSO buttons here.
+                <span className="text-indigo-400 font-medium">Admin Settings → OIDC / SSO</span> to enable SSO buttons here.
               </div>
             )}
           </div>

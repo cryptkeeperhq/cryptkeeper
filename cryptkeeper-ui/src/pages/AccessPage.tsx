@@ -66,42 +66,8 @@ interface OIDCProviderItem {
   enabled: boolean;
 }
 
-interface AdminFeatures {
-  transform: boolean;
-  sync: boolean;
-  pki: boolean;
-  acme: boolean;
-  kmip: boolean;
-  webhooks: boolean;
-  siem: boolean;
-  quorum_destroy: boolean;
-}
-
-const DEFAULT_FEATURES: AdminFeatures = {
-  transform: true,
-  sync: true,
-  pki: true,
-  acme: true,
-  kmip: true,
-  webhooks: true,
-  siem: true,
-  quorum_destroy: true,
-};
-
-const FEATURE_META: { key: keyof AdminFeatures; label: string; desc: string }[] = [
-  { key: 'transform', label: 'Transform Engine (FPE / Masking / PII Guard)', desc: 'Disable to block all /api/transform/* endpoints and hide Transform from the console.' },
-  { key: 'sync', label: 'External Secrets Sync', desc: 'Disable to block /api/sync/* rules and outbound secret synchronization.' },
-  { key: 'pki', label: 'Offline-Root PKI & Intermediate CAs', desc: 'Disable to block /api/pki/v2/* issuance and hide PKI from the console.' },
-  { key: 'acme', label: 'ACME v2 Auto-Enrollment', desc: 'Disable to turn off /api/acme/* directory and automated certificate enrollment.' },
-  { key: 'kmip', label: 'OASIS KMIP Server (:5696)', desc: 'Disable to reject all incoming KMIP mTLS operations immediately across all HA pods.' },
-  { key: 'webhooks', label: 'Signed Event Webhooks', desc: 'Disable to block /api/webhooks/* management and outbound event delivery.' },
-  { key: 'siem', label: 'SIEM Streaming & Audit Export', desc: 'Disable to block /api/siem/* configuration and /api/wal/export.' },
-  { key: 'quorum_destroy', label: 'Enforce Dual-Control Quorum on Key Destroy', desc: 'When enabled, direct key destruction via REST, KMIP, and CLI is blocked until a second admin approves.' },
-];
-
 export const AccessPage: React.FC = () => {
   const [tab, setTab] = useState<'rbac' | 'tokens' | 'users' | 'oidc' | 'quorum' | 'security'>('rbac');
-  const [features, setFeatures] = useState<AdminFeatures>(DEFAULT_FEATURES);
   const [roles, setRoles] = useState<RoleSpec[]>([]);
   const [bindings, setBindings] = useState<RoleBinding[]>([]);
   const [tokens, setTokens] = useState<ServiceToken[]>([]);
@@ -153,7 +119,7 @@ export const AccessPage: React.FC = () => {
   const [error, setError] = useState('');
 
   const load = async () => {
-    const [r, b, t, u, tn, sp, kk, qr, si, wh, op, ft] = await Promise.all([
+    const [r, b, t, u, tn, sp, kk, qr, si, wh, op] = await Promise.all([
       api.get<RoleSpec[]>('/access/roles').catch(() => []),
       api.get<RoleBinding[]>('/access/bindings').catch(() => []),
       api.get<ServiceToken[]>('/access/tokens').catch(() => []),
@@ -165,7 +131,6 @@ export const AccessPage: React.FC = () => {
       api.get<SealInfo>('/admin/seal/status').catch(() => null),
       api.get<{ webhook_url: string }>('/alerts/webhook').catch(() => ({ webhook_url: '' })),
       api.get<OIDCProviderItem[]>('/access/oidc/providers').catch(() => []),
-      api.get<AdminFeatures>('/admin/features').catch(() => DEFAULT_FEATURES),
     ]);
     setRoles(Array.isArray(r) ? r : []);
     setBindings(Array.isArray(b) ? b : []);
@@ -178,7 +143,6 @@ export const AccessPage: React.FC = () => {
     setSealInfo(si);
     setWebhookURL(wh?.webhook_url || '');
     setOidcList(Array.isArray(op) ? op : []);
-    if (ft) setFeatures({ ...DEFAULT_FEATURES, ...ft });
   };
 
   useEffect(() => {
@@ -973,50 +937,6 @@ export const AccessPage: React.FC = () => {
                 ))}
               </div>
             )}
-          </div>
-
-          <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-5 space-y-4">
-            <div>
-              <h3 className="text-sm font-semibold text-white">Global Admin Control Plane — Module &amp; Policy Toggles</h3>
-              <p className="text-xs text-slate-400 mt-0.5">
-                Enable or disable CryptKeeper subsystems cluster-wide. Changes take effect immediately across all HA replicas and are recorded in the encrypted WAL.
-              </p>
-            </div>
-            <div className="divide-y divide-slate-800/80">
-              {FEATURE_META.map((item) => {
-                const enabled = features[item.key];
-                return (
-                  <div key={item.key} className="py-3 flex items-center justify-between gap-4">
-                    <div>
-                      <div className="text-xs font-semibold text-white">{item.label}</div>
-                      <div className="text-[11px] text-slate-400 mt-0.5">{item.desc}</div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        setError('');
-                        const next = { ...features, [item.key]: !enabled };
-                        try {
-                          const saved = await api.put<AdminFeatures>('/admin/features', next);
-                          setFeatures(saved);
-                          window.dispatchEvent(new CustomEvent('ck:features-updated', { detail: saved }));
-                          setNotice(`${item.label} ${saved[item.key] ? 'enabled' : 'disabled'} cluster-wide`);
-                        } catch (err) {
-                          setError(err instanceof Error ? err.message : 'Failed to update admin feature flags');
-                        }
-                      }}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition shrink-0 ${
-                        enabled
-                          ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30 hover:bg-emerald-500/25'
-                          : 'bg-slate-800 text-slate-400 border-slate-700 hover:text-white'
-                      }`}
-                    >
-                      {enabled ? 'Enabled' : 'Disabled'}
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
           </div>
 
           <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-5 space-y-4">

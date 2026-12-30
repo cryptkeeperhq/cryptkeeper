@@ -19,6 +19,7 @@ import {
   Webhook,
   ExternalLink,
   Terminal,
+  SlidersHorizontal,
 } from 'lucide-react';
 import { api, clearAuthSession, getToken, getUsername, setAuthSession } from './api';
 import {
@@ -39,6 +40,7 @@ import { TransformPage } from './pages/TransformPage';
 import { AccessPage } from './pages/AccessPage';
 import { WalAuditPage } from './pages/WalAuditPage';
 import { IntegrationsPage } from './pages/IntegrationsPage';
+import { AdminPage } from './pages/AdminPage';
 import { GuideSidebar } from './components/GuideSidebar';
 import { CliDrawer } from './components/CliDrawer';
 import { CommandPalette } from './components/CommandPalette';
@@ -70,6 +72,7 @@ const NAV_GROUPS = [
       { id: 'access', label: 'Access & RBAC', icon: Users },
       { id: 'wal', label: 'WAL & Audit', icon: HardDrive },
       { id: 'integrations', label: 'Integrations', icon: Webhook },
+      { id: 'admin', label: 'Admin Settings', icon: SlidersHorizontal },
     ],
   },
 ];
@@ -431,6 +434,7 @@ export default function App() {
             {tab === 'access' && <AccessPage />}
             {tab === 'wal' && <WalAuditPage />}
             {tab === 'integrations' && <IntegrationsPage />}
+            {tab === 'admin' && <AdminPage />}
           </div>
         </main>
 
