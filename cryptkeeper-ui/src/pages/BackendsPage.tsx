@@ -210,10 +210,10 @@ export const BackendsPage: React.FC = () => {
   }, [backends, tenants, healthResults]);
 
   const iconForType = (typ: string, cls = 'w-4 h-4') => {
-    if (typ === 'memory') return <Zap className={`${cls} text-amber-400`} />;
-    if (typ === 'postgres') return <Database className={`${cls} text-indigo-400`} />;
-    if (typ === 'softhsm' || typ === 'azure-hsm') return <Server className={`${cls} text-emerald-400`} />;
-    return <Cloud className={`${cls} text-cyan-400`} />;
+    if (typ === 'memory') return <Zap className={`${cls} text-slate-400`} />;
+    if (typ === 'postgres') return <Database className={`${cls} text-slate-400`} />;
+    if (typ === 'softhsm' || typ === 'azure-hsm') return <Server className={`${cls} text-slate-400`} />;
+    return <Cloud className={`${cls} text-slate-400`} />;
   };
 
   const openCreateBackend = (presetType = 'aws-kms') => {
@@ -800,13 +800,11 @@ export const BackendsPage: React.FC = () => {
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
               <button
                 onClick={() => openCreateBackend('aws-kms')}
-                className="text-left p-4 rounded-xl bg-slate-900/70 border border-slate-800 hover:border-indigo-500/40 transition group"
+                className="text-left p-4 rounded-xl bg-slate-900/70 border border-slate-800 hover:border-slate-700 transition group"
               >
                 <div className="flex items-center justify-between">
-                  <span className="w-8 h-8 rounded-lg bg-cyan-500/10 border border-cyan-500/20 flex items-center justify-center">
-                    <Cloud className="w-4 h-4 text-cyan-400" />
-                  </span>
-                  <ArrowRight className="w-4 h-4 text-slate-500 group-hover:text-indigo-400 transition" />
+                  <Cloud className="w-4 h-4 text-slate-400" />
+                  <ArrowRight className="w-4 h-4 text-slate-500 group-hover:text-slate-200 transition" />
                 </div>
                 <div className="text-sm font-semibold text-white mt-3">Connect Cloud KMS</div>
                 <div className="text-xs text-slate-400 mt-0.5">
@@ -816,13 +814,11 @@ export const BackendsPage: React.FC = () => {
 
               <button
                 onClick={openCreateTenant}
-                className="text-left p-4 rounded-xl bg-slate-900/70 border border-slate-800 hover:border-indigo-500/40 transition group"
+                className="text-left p-4 rounded-xl bg-slate-900/70 border border-slate-800 hover:border-slate-700 transition group"
               >
                 <div className="flex items-center justify-between">
-                  <span className="w-8 h-8 rounded-lg bg-indigo-500/10 border border-indigo-500/20 flex items-center justify-center">
-                    <Building2 className="w-4 h-4 text-indigo-400" />
-                  </span>
-                  <ArrowRight className="w-4 h-4 text-slate-500 group-hover:text-indigo-400 transition" />
+                  <Building2 className="w-4 h-4 text-slate-400" />
+                  <ArrowRight className="w-4 h-4 text-slate-500 group-hover:text-slate-200 transition" />
                 </div>
                 <div className="text-sm font-semibold text-white mt-3">Create Tenant Namespace</div>
                 <div className="text-xs text-slate-400 mt-0.5">
@@ -832,13 +828,11 @@ export const BackendsPage: React.FC = () => {
 
               <button
                 onClick={() => setActiveTab('backends')}
-                className="text-left p-4 rounded-xl bg-slate-900/70 border border-slate-800 hover:border-indigo-500/40 transition group"
+                className="text-left p-4 rounded-xl bg-slate-900/70 border border-slate-800 hover:border-slate-700 transition group"
               >
                 <div className="flex items-center justify-between">
-                  <span className="w-8 h-8 rounded-lg bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center">
-                    <Activity className="w-4 h-4 text-emerald-400" />
-                  </span>
-                  <ArrowRight className="w-4 h-4 text-slate-500 group-hover:text-indigo-400 transition" />
+                  <Activity className="w-4 h-4 text-slate-400" />
+                  <ArrowRight className="w-4 h-4 text-slate-500 group-hover:text-slate-200 transition" />
                 </div>
                 <div className="text-sm font-semibold text-white mt-3">Inspect &amp; Test Backends</div>
                 <div className="text-xs text-slate-400 mt-0.5">
