@@ -146,6 +146,8 @@ func (w *WAL) appendDB(op, resource, actor string, payload map[string]interface{
 		return 0, fmt.Errorf("wal: commit tx: %w", err)
 	}
 
+	w.emitAnchor(lsn, hex.EncodeToString(recHash[:]), now)
+
 	w.mu.Lock()
 	cb := w.onAppend
 	w.mu.Unlock()

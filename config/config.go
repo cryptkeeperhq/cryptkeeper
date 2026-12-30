@@ -38,8 +38,10 @@ type Config struct {
 	}
 
 	WAL struct {
-		Enabled bool
-		Dir     string
+		Enabled          bool
+		Dir              string
+		AnchorFile       string `mapstructure:"anchor_file"`
+		AnchorWebhookURL string `mapstructure:"anchor_webhook_url"`
 	}
 
 	Database struct {
@@ -52,7 +54,8 @@ type Config struct {
 	}
 
 	Security struct {
-		MasterKey string `mapstructure:"master_key"`
+		MasterKey   string `mapstructure:"master_key"`
+		StartSealed bool   `mapstructure:"start_sealed"`
 	}
 
 	Sync struct {
@@ -165,6 +168,15 @@ func LoadConfig() (*Config, error) {
 	}
 	if walDir := viper.GetString("WAL_DIR"); walDir != "" {
 		cfg.WAL.Dir = walDir
+	}
+	if anchorFile := viper.GetString("WAL_ANCHOR_FILE"); anchorFile != "" {
+		cfg.WAL.AnchorFile = anchorFile
+	}
+	if anchorWebhook := viper.GetString("WAL_ANCHOR_WEBHOOK_URL"); anchorWebhook != "" {
+		cfg.WAL.AnchorWebhookURL = anchorWebhook
+	}
+	if strings.EqualFold(viper.GetString("CRYPTKEEPER_START_SEALED"), "true") || viper.GetString("CRYPTKEEPER_START_SEALED") == "1" {
+		cfg.Security.StartSealed = true
 	}
 
 	opts := &slog.HandlerOptions{

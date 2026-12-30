@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"encoding/json"
 	"net/http"
 
 	"github.com/cryptkeeperhq/cryptkeeper/internal/kmip"
@@ -23,20 +24,39 @@ func (h *Handler) GetWALStatus(w http.ResponseWriter, r *http.Request) {
 	respondWithJSON(w, h.WAL.Status())
 }
 
+// GetWALAnchor returns an HMAC-authenticated HeadAnchor snapshot of the WAL tip
+// so external monitoring, S3 Object Lock, or SIEM jobs can archive it and detect tail truncation.
+func (h *Handler) GetWALAnchor(w http.ResponseWriter, r *http.Request) {
+	if h.WAL == nil {
+		http.Error(w, "WAL is not enabled", http.StatusServiceUnavailable)
+		return
+	}
+	respondWithJSON(w, h.WAL.CurrentAnchor())
+}
+
 func (h *Handler) VerifyWAL(w http.ResponseWriter, r *http.Request) {
 	if h.WAL == nil {
 		http.Error(w, "WAL is not enabled", http.StatusServiceUnavailable)
 		return
 	}
-	respondWithJSON(w, h.WAL.Verify())
+	var body struct {
+		ExpectedMinLSN uint64 `json:"expected_min_lsn"`
+		ExpectedHash   string `json:"expected_hash"`
+	}
+	if r.Body != nil {
+		_ = json.NewDecoder(r.Body).Decode(&body)
+	}
+	respondWithJSON(w, h.WAL.VerifyWithAnchor(body.ExpectedMinLSN, body.ExpectedHash))
 }
 
-// recordWAL appends a mutation to the WAL if enabled.
+// recordWAL appends a mutation to the WAL if enabled and logs any failure loudly.
 func (h *Handler) recordWAL(op, resource, actor string, payload map[string]interface{}) {
 	if h.WAL == nil {
 		return
 	}
 	if _, err := h.WAL.Append(op, resource, actor, payload); err != nil {
-		h.Config.Logger.Error("WAL append failed", "op", op, "resource", resource, "error", err)
+		if h.Config.Logger != nil {
+			h.Config.Logger.Error("WAL append failed", "op", op, "resource", resource, "error", err)
+		}
 	}
 }

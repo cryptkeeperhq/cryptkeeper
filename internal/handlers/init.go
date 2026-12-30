@@ -83,6 +83,13 @@ func Init(config *config.Config) *Handler {
 			log.Fatalf("Failed to initialize WAL in %s: %v", config.WAL.Dir, err)
 		}
 		config.Logger.Info("Encrypted Write-Ahead Log initialized", "dir", config.WAL.Dir, "lsn", walLog.Status().CurrentLSN)
+		if config.WAL.AnchorFile != "" || config.WAL.AnchorWebhookURL != "" {
+			walLog.SetAnchorConfig(wal.AnchorConfig{
+				FilePath:   config.WAL.AnchorFile,
+				WebhookURL: config.WAL.AnchorWebhookURL,
+			})
+			config.Logger.Info("External WAL head anchoring enabled", "anchor_file", config.WAL.AnchorFile != "", "anchor_webhook", config.WAL.AnchorWebhookURL != "")
+		}
 	}
 
 	// Initialize Unified KMaaS + PQC Service
@@ -179,8 +186,15 @@ func Init(config *config.Config) *Handler {
 		masterMaterial: matCopy,
 	}
 
-	// Load persisted Shamir seal state (survives pod restarts)
+	// Load persisted Shamir seal state (survives pod restarts); also honor explicit start_sealed mode
 	initSealStore(db, h)
+	if config.Security.StartSealed && !h.IsSealed() {
+		vaultSeal.mu.Lock()
+		vaultSeal.sealed = true
+		vaultSeal.mu.Unlock()
+		h.applyLocalSeal()
+		config.Logger.Info("CryptKeeper started in sealed mode (CRYPTKEEPER_START_SEALED=true); awaiting Shamir/Auto-Unseal")
+	}
 
 	// Reload or remove custom KMS backends, features, PKI certs, and seal state when another node broadcasts a change
 	coord.Subscribe(func(ev cluster.Event) {
@@ -381,6 +395,7 @@ func (h *Handler) NewHandler() *mux.Router {
 	// Write-Ahead Log (WAL), KMIP & Cluster HA endpoints
 	walRouter := authRouter.PathPrefix("/wal").Subrouter()
 	walRouter.Handle("/status", h.RequirePermission("audit", "read", http.HandlerFunc(h.GetWALStatus))).Methods("GET")
+	walRouter.Handle("/anchor", h.RequirePermission("audit", "read", http.HandlerFunc(h.GetWALAnchor))).Methods("GET")
 	walRouter.Handle("/verify", h.RequirePermission("audit", "read", http.HandlerFunc(h.VerifyWAL))).Methods("POST")
 	walRouter.Handle("/export", h.RequireFeature("siem", h.RequirePermission("audit", "read", http.HandlerFunc(h.ExportWALSIEM)))).Methods("GET")
 	authRouter.Handle("/siem/config", h.RequireFeature("siem", h.RequirePermission("system", "admin", http.HandlerFunc(h.GetSIEMConfig)))).Methods("GET")

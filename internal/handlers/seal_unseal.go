@@ -177,6 +177,9 @@ func (h *Handler) applyLocalSeal() {
 	if h.PKI != nil {
 		h.PKI.Seal()
 	}
+	if t, ok := h.CryptoOps.(*crypt.Tink); ok {
+		t.Seal()
+	}
 	for i := range h.masterMaterial {
 		h.masterMaterial[i] = 0
 	}
@@ -198,6 +201,9 @@ func (h *Handler) applyLocalUnseal(masterMaterial []byte) error {
 			if err := h.PKI.Unseal(pki.DerivePKIBarrierKey(masterMaterial)); err != nil {
 				return err
 			}
+		}
+		if t, ok := h.CryptoOps.(*crypt.Tink); ok {
+			_ = t.UnsealFromKeyset(masterMaterial)
 		}
 	}
 	return nil

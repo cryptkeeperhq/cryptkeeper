@@ -3,9 +3,11 @@ package crypt
 import (
 	"bytes"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
+	"sync"
 
 	"github.com/tink-crypto/tink-go/v2/insecurecleartextkeyset"
 	"github.com/tink-crypto/tink-go/v2/keyset"
@@ -17,10 +19,42 @@ import (
 	"github.com/cryptkeeperhq/cryptkeeper/config"
 )
 
+// ErrBarrierSealed is returned when the Tink master barrier key has been wiped via Seal().
+var ErrBarrierSealed = errors.New("crypt: barrier is sealed")
+
 type Tink struct {
+	mu              sync.RWMutex
 	MasterAead      tink.AEAD
 	MasterKeyHandle *keyset.Handle
 	Logger          *slog.Logger
+}
+
+// Seal drops the in-memory Tink master key handle and AEAD primitive until UnsealFromKeyset is called.
+func (t *Tink) Seal() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.MasterAead = nil
+	t.MasterKeyHandle = nil
+}
+
+// UnsealFromKeyset restores the Tink master AEAD directly from unwrapped master.key bytes in memory.
+func (t *Tink) UnsealFromKeyset(rawKeyset []byte) error {
+	if len(rawKeyset) == 0 {
+		return errors.New("crypt: empty master keyset")
+	}
+	handle, err := insecurecleartextkeyset.Read(keyset.NewJSONReader(bytes.NewReader(rawKeyset)))
+	if err != nil {
+		return fmt.Errorf("crypt: parse unwrapped master keyset: %w", err)
+	}
+	primitive, err := aead.New(handle)
+	if err != nil {
+		return fmt.Errorf("crypt: init master AEAD: %w", err)
+	}
+	t.mu.Lock()
+	t.MasterKeyHandle = handle
+	t.MasterAead = primitive
+	t.mu.Unlock()
+	return nil
 }
 
 func NewTinkOps(cfg *config.Config) (*Tink, error) {
@@ -57,24 +91,36 @@ func (t *Tink) GeneratePathHmacKey() (*keyset.Handle, error) {
 // Serialize and Encrypt the Path Key
 // This function serializes the path key handle and encrypts it using the master key (t.MasterAead).
 func (t *Tink) EncryptPathKey(pathKey *keyset.Handle) ([]byte, error) {
+	t.mu.RLock()
+	masterAead := t.MasterAead
+	t.mu.RUnlock()
+	if masterAead == nil {
+		return nil, ErrBarrierSealed
+	}
 	var buffer bytes.Buffer
 	writer := keyset.NewBinaryWriter(&buffer)
 
 	// Write the path key handle to the buffer, encrypting it with the master AEAD key
-	err := pathKey.Write(writer, t.MasterAead)
+	err := pathKey.Write(writer, masterAead)
 	if err != nil {
 		return nil, err
 	}
 
 	// Encrypt the serialized path key using the master AEAD key and return the encrypted key
-	return t.MasterAead.Encrypt(buffer.Bytes(), nil)
+	return masterAead.Encrypt(buffer.Bytes(), nil)
 }
 
 // Decrypt the Serialized Path Key
 // This function takes an encrypted path key, decrypts it using the master key, and reconstructs the path key handle.
 func (t *Tink) DecryptPathKey(encryptedPathKey []byte) (*keyset.Handle, error) {
+	t.mu.RLock()
+	masterAead := t.MasterAead
+	t.mu.RUnlock()
+	if masterAead == nil {
+		return nil, ErrBarrierSealed
+	}
 	// Decrypt the encrypted path key using the master AEAD key
-	serializedPathKey, err := t.MasterAead.Decrypt(encryptedPathKey, nil)
+	serializedPathKey, err := masterAead.Decrypt(encryptedPathKey, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -85,7 +131,7 @@ func (t *Tink) DecryptPathKey(encryptedPathKey []byte) (*keyset.Handle, error) {
 	buffer.Write(serializedPathKey) // Write decrypted data to buffer
 
 	// Recreate the path key handle from the serialized key
-	pathKeyHandle, err := keyset.Read(reader, t.MasterAead)
+	pathKeyHandle, err := keyset.Read(reader, masterAead)
 	return pathKeyHandle, err
 }
 

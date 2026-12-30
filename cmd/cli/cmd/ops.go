@@ -62,10 +62,32 @@ func init() {
 	})
 
 	walCmd.AddCommand(&cobra.Command{
-		Use:   "verify",
-		Short: "Verify full CRC32 + SHA-256 hash chain + AES-256-GCM AEAD integrity (exits non-zero on failure)",
+		Use:   "anchor",
+		Short: "Fetch the signed WAL head anchor (LSN + SHA-256 hash + HMAC) for external archiving",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			raw, err := doAPI("POST", "/wal/verify", nil)
+			raw, err := doAPI("GET", "/wal/anchor", nil)
+			if err != nil {
+				return err
+			}
+			printPrettyJSON(raw)
+			return nil
+		},
+	})
+
+	var anchorLSN uint64
+	var anchorHash string
+	walVerifyCmd := &cobra.Command{
+		Use:   "verify",
+		Short: "Verify full CRC32 + SHA-256 + AEAD integrity and optional external head anchor (exits non-zero on failure)",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			var body interface{}
+			if anchorLSN > 0 || anchorHash != "" {
+				body = map[string]interface{}{
+					"expected_min_lsn": anchorLSN,
+					"expected_hash":    anchorHash,
+				}
+			}
+			raw, err := doAPI("POST", "/wal/verify", body)
 			if err != nil {
 				return err
 			}
@@ -89,7 +111,10 @@ func init() {
 			}
 			return nil
 		},
-	})
+	}
+	walVerifyCmd.Flags().Uint64Var(&anchorLSN, "anchor-lsn", 0, "Expected minimum anchored LSN (detects tail truncation)")
+	walVerifyCmd.Flags().StringVar(&anchorHash, "anchor-hash", "", "Expected SHA-256 record hash at --anchor-lsn")
+	walCmd.AddCommand(walVerifyCmd)
 
 	var exportFormat string
 	walExportCmd := &cobra.Command{

@@ -110,6 +110,8 @@ type WAL struct {
 	db              *pg.DB
 	nodeID          string
 	onAppend        func(EntrySummary)
+	anchorKey       []byte
+	anchorCfg       AnchorConfig
 }
 
 // SetOnAppend registers an optional callback invoked after every WAL append (e.g. SIEM streaming).
@@ -148,6 +150,7 @@ func Open(dir string, key []byte) (*WAL, error) {
 	w := &WAL{
 		dir:             dir,
 		aead:            aead,
+		anchorKey:       deriveAnchorKey(key),
 		maxSegmentBytes: defaultMaxSegmentBytes,
 		recent:          make([]EntrySummary, 0, 50),
 	}
@@ -347,6 +350,7 @@ func (w *WAL) Append(op, resource, actor string, payload map[string]interface{})
 		Actor:     actor,
 		Hash:      hex.EncodeToString(recHash[:8]),
 	})
+	w.emitAnchorLocked(lsn, hex.EncodeToString(recHash[:]), now)
 
 	return lsn, nil
 }
