@@ -145,6 +145,7 @@ export interface BackendCapabilities {
   post_quantum: boolean;
   ephemeral: boolean;
   supports_wrap: boolean;
+  supports_provisioning?: boolean;
   cloud_external: boolean;
   notes: string;
   algorithms: string[];
