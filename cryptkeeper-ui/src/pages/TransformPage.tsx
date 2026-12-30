@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { api } from '../api';
 import { ManagedKey } from '../types';
+import { SectionRail } from '../components/SectionRail';
 
 interface TemplateSpec {
   id: string;
@@ -255,42 +256,14 @@ export const TransformPage: React.FC = () => {
             NIST SP 800-38G FF1 FPE, Blind Indexing, Convergent/TTL Tokenization, JSON Field Transform &amp; LLM PII Redaction
           </p>
         </div>
-        <div className="flex items-center gap-2">
-          <div className="flex bg-slate-900 border border-slate-800 rounded-xl p-1 text-xs">
-            <button
-              onClick={() => setSubTab('rules')}
-              className={`px-3 py-1.5 rounded-lg flex items-center gap-1.5 transition ${
-                subTab === 'rules' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'
-              }`}
-            >
-              <Shuffle className="w-3.5 h-3.5" /> Rules &amp; FPE
-            </button>
-            <button
-              onClick={() => setSubTab('json')}
-              className={`px-3 py-1.5 rounded-lg flex items-center gap-1.5 transition ${
-                subTab === 'json' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'
-              }`}
-            >
-              <FileJson className="w-3.5 h-3.5" /> JSON / Batch
-            </button>
-            <button
-              onClick={() => setSubTab('llm')}
-              className={`px-3 py-1.5 rounded-lg flex items-center gap-1.5 transition ${
-                subTab === 'llm' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'
-              }`}
-            >
-              <Sparkles className="w-3.5 h-3.5" /> LLM PII Guard
-            </button>
-          </div>
-          {subTab === 'rules' && (
-            <button
-              onClick={() => setShowCreate((v) => !v)}
-              className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-medium text-white flex items-center gap-1.5"
-            >
-              <Plus className="w-4 h-4" /> New Transformation
-            </button>
-          )}
-        </div>
+        {subTab === 'rules' && (
+          <button
+            onClick={() => setShowCreate((v) => !v)}
+            className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-medium text-white flex items-center gap-1.5"
+          >
+            <Plus className="w-4 h-4" /> New Transformation
+          </button>
+        )}
       </div>
 
       {notice && (
@@ -303,6 +276,26 @@ export const TransformPage: React.FC = () => {
           <AlertCircle className="w-4 h-4 shrink-0" /> {error}
         </div>
       )}
+
+      <SectionRail
+        activeId={subTab}
+        onSelect={(id) => setSubTab(id as typeof subTab)}
+        groups={[
+          {
+            label: 'Transformations',
+            items: [
+              { id: 'rules', label: 'Rules & FPE', icon: Shuffle, count: list.length },
+            ],
+          },
+          {
+            label: 'Data & AI',
+            items: [
+              { id: 'json', label: 'JSON / Batch', icon: FileJson },
+              { id: 'llm', label: 'LLM PII Guard', icon: Sparkles },
+            ],
+          },
+        ]}
+      >
 
       {subTab === 'rules' && (
         <>
@@ -764,6 +757,7 @@ export const TransformPage: React.FC = () => {
           )}
         </div>
       )}
+      </SectionRail>
     </div>
   );
 };
