@@ -17,11 +17,11 @@ This roadmap tracks the remaining enterprise-hardening, governance, IaC, and dis
 - [x] **External Secrets Operator (ESO) Integration:** Added ready-to-apply ESO `SecretStore` + `ExternalSecret` webhook manifests in `charts/cryptkeeper/examples/external-secrets-operator/`.
 - [x] **Terraform Provider (`cryptkeeperhq/terraform-provider-cryptkeeper`):** Published official Terraform Plugin Framework provider (`cryptkeeper_kms_key` with Cloud CMK ARN/URL output, `cryptkeeper_secret_namespace`, `cryptkeeper_role_binding`, `data.cryptkeeper_secret`).
 
-## Phase 4 — Security Architecture & Enterprise Day-1 Runbook *(Next)*
-- [ ] **`SECURITY.md` & Threat Model:** Document trust boundaries, cryptographic primitives, barrier architecture, KMIP/PKCS#11 mTLS posture, and vulnerability disclosure policy.
-- [ ] **Enterprise Day-1 Runbook:** Step-by-step guide from Offline Root CA → Corporate Sub-CA → KMIP mTLS RBAC → AWS/Azure CMK → External WAL Head Anchoring.
+## Phase 4 — Security Architecture & Enterprise Day-1 Runbook *(Completed)*
+- [x] **`SECURITY.md` & Threat Model:** Documented cryptographic primitives, trust boundaries, enforced controls, residual risks, and private vulnerability disclosure.
+- [x] **Enterprise Day-1 Runbook (`RUNBOOK.md`):** Step-by-step operations guide from Zero-Disk-Key K8s HA bootstrap → Offline-Root Sub-CA → KMIP mTLS RBAC → AWS/Azure CMKs → External WAL Head Anchoring.
 
-## Phase 5 — White-Labeling & Branding
+## Phase 5 — White-Labeling & Branding *(Next)*
 - [ ] **Admin Settings → Branding:** Custom organization name, logo URL, login classification banner, and compliance footer persisted cluster-wide.
 
 ## Phase 6 — Release Distribution & Supply Chain
