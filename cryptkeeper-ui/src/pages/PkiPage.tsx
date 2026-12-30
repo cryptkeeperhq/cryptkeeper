@@ -13,17 +13,34 @@ import {
   Search,
   Power,
   Trash2,
+  ShieldCheck,
+  RefreshCw,
+  ArrowRight,
+  Lock,
+  Layers,
 } from 'lucide-react';
 import { api } from '../api';
 import { IntermediateCA, IssuedBundle, IssuedCertificate, PKIProfile } from '../types';
 import { TablePagination } from '../components/TablePagination';
 import { SlideOverDrawer } from '../components/SlideOverDrawer';
 import { TagEditor } from '../components/TagEditor';
+import { SectionRail } from '../components/SectionRail';
+
+interface ACMEOrderItem {
+  id: string;
+  domains: string[];
+  status: string;
+  expires_at?: string;
+  created_at?: string;
+  certificate_id?: string;
+}
 
 export const PkiPage: React.FC = () => {
+  const [pkiTab, setPkiTab] = useState<'overview' | 'subcas' | 'certs' | 'acme'>('overview');
   const [intermediates, setIntermediates] = useState<IntermediateCA[]>([]);
   const [certs, setCerts] = useState<IssuedCertificate[]>([]);
   const [profiles, setProfiles] = useState<PKIProfile[]>([]);
+  const [acmeOrders, setAcmeOrders] = useState<ACMEOrderItem[]>([]);
   const [panel, setPanel] = useState<'none' | 'csr' | 'import' | 'issue'>('none');
 
   // Generate CSR form
@@ -84,15 +101,17 @@ export const PkiPage: React.FC = () => {
   }, [filteredCerts, certPage, certPageSize]);
 
   const load = async () => {
-    const [cas, cs, profs] = await Promise.all([
+    const [cas, cs, profs, orders] = await Promise.all([
       api.get<IntermediateCA[]>('/pki/v2/intermediates').catch(() => []),
       api.get<IssuedCertificate[]>('/pki/v2/certificates').catch(() => []),
       api.get<PKIProfile[]>('/pki/v2/profiles').catch(() => []),
+      api.get<ACMEOrderItem[]>('/pki/v2/acme/orders').catch(() => []),
     ]);
     const caList = Array.isArray(cas) ? cas : [];
     setIntermediates(caList);
     setCerts(Array.isArray(cs) ? cs : []);
     setProfiles(Array.isArray(profs) ? profs : []);
+    setAcmeOrders(Array.isArray(orders) ? orders : []);
     const activeCA = caList.find((c) => c.status === 'active');
     if (activeCA && !issueSubId) setIssueSubId(activeCA.id);
   };
@@ -268,37 +287,41 @@ export const PkiPage: React.FC = () => {
   };
 
   const activeCAs = intermediates.filter((c) => c.status === 'active');
+  const validCertsCount = certs.filter((c) => !c.revoked).length;
+  const revokedCertsCount = certs.filter((c) => c.revoked).length;
+  const acmeDirectoryURL = `${window.location.origin}/api/acme/directory`;
 
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h2 className="text-xl font-semibold text-white">PKI &amp; Intermediate CAs</h2>
+          <h2 className="text-xl font-semibold text-white">PKI &amp; Certificate Authority</h2>
           <p className="text-sm text-slate-400 mt-0.5">
-            Keep your Root CA offline externally — store signed Intermediate CAs in CryptKeeper to issue KMIP, mTLS, TLS &amp; Code Signing certificates
+            Offline-Root Intermediate CAs, Post-Quantum Hybrid X.509 issuance, live RFC 5280 CRLs, and built-in RFC 8555 ACME v2 automation
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
           <button
-            onClick={() => setPanel(panel === 'csr' ? 'none' : 'csr')}
+            onClick={() => {
+              setPkiTab('subcas');
+              setPanel(panel === 'csr' ? 'none' : 'csr');
+            }}
             className="px-3.5 py-2 rounded-xl bg-slate-900 border border-slate-800 hover:border-slate-700 text-xs font-medium text-slate-200 flex items-center gap-1.5"
           >
             <FileCode2 className="w-4 h-4 text-indigo-400" /> Generate Sub-CA CSR
           </button>
           <button
-            onClick={() => setPanel(panel === 'import' ? 'none' : 'import')}
+            onClick={() => {
+              setPkiTab('subcas');
+              setPanel(panel === 'import' ? 'none' : 'import');
+            }}
             className="px-3.5 py-2 rounded-xl bg-slate-900 border border-slate-800 hover:border-slate-700 text-xs font-medium text-slate-200 flex items-center gap-1.5"
           >
             <Upload className="w-4 h-4 text-cyan-400" /> Import Signed Sub-CA
           </button>
           <button
-            onClick={handleQuickDev}
-            className="px-3.5 py-2 rounded-xl bg-slate-900 border border-purple-500/30 hover:border-purple-500/60 text-xs font-medium text-purple-300 flex items-center gap-1.5"
-          >
-            <Sparkles className="w-4 h-4" /> Quick Dev Sub-CA
-          </button>
-          <button
             onClick={() => {
+              setPkiTab('certs');
               setIssuedBundle(null);
               setPanel(panel === 'issue' ? 'none' : 'issue');
             }}
@@ -318,6 +341,167 @@ export const PkiPage: React.FC = () => {
       {error && (
         <div className="p-3 rounded-xl bg-red-500/10 border border-red-500/30 text-red-300 text-sm flex items-center gap-2">
           <AlertCircle className="w-4 h-4 shrink-0" /> {error}
+        </div>
+      )}
+
+      <SectionRail
+        activeId={pkiTab}
+        onSelect={(id) => setPkiTab(id as typeof pkiTab)}
+        groups={[
+          {
+            label: 'Authority',
+            items: [
+              { id: 'overview', label: 'Overview & Trust', icon: ShieldCheck },
+              { id: 'subcas', label: 'Intermediate CAs', icon: Award, count: intermediates.length },
+            ],
+          },
+          {
+            label: 'Certificates',
+            items: [
+              { id: 'certs', label: 'Issued Certificates', icon: FileCheck2, count: certs.length },
+            ],
+          },
+          {
+            label: 'Automation',
+            items: [
+              { id: 'acme', label: 'ACME v2 Enrollment', icon: RefreshCw, count: acmeOrders.length },
+            ],
+          },
+        ]}
+      >
+
+      {/* Overview & Trust Architecture Tab */}
+      {pkiTab === 'overview' && (
+        <div className="space-y-5">
+          {/* KPI Row */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-4">
+              <div className="text-[11px] uppercase tracking-wider text-slate-400">Active Sub-CAs</div>
+              <div className="text-2xl font-semibold text-white mt-1 tabular-nums">{activeCAs.length}</div>
+              <div className="text-[11px] text-slate-500 mt-0.5">{intermediates.length} total stored</div>
+            </div>
+            <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-4">
+              <div className="text-[11px] uppercase tracking-wider text-slate-400">Valid Certificates</div>
+              <div className="text-2xl font-semibold text-emerald-400 mt-1 tabular-nums">{validCertsCount}</div>
+              <div className="text-[11px] text-slate-500 mt-0.5">KMIP, mTLS, TLS &amp; PQC Hybrid</div>
+            </div>
+            <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-4">
+              <div className="text-[11px] uppercase tracking-wider text-slate-400">Revoked (In CRL)</div>
+              <div className="text-2xl font-semibold text-amber-400 mt-1 tabular-nums">{revokedCertsCount}</div>
+              <div className="text-[11px] text-slate-500 mt-0.5">Live RFC 5280 X.509 v2 CRL</div>
+            </div>
+            <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-4">
+              <div className="text-[11px] uppercase tracking-wider text-slate-400">ACME v2 Orders</div>
+              <div className="text-2xl font-semibold text-indigo-400 mt-1 tabular-nums">{acmeOrders.length}</div>
+              <div className="text-[11px] text-slate-500 mt-0.5">RFC 8555 auto-enrollment</div>
+            </div>
+          </div>
+
+          {/* Offline-Root Trust Architecture Diagram */}
+          <div className="bg-slate-900/70 border border-slate-800 rounded-2xl p-6 space-y-4">
+            <div>
+              <h3 className="text-sm font-semibold text-white">How CryptKeeper&apos;s Offline-Root PKI Works</h3>
+              <p className="text-xs text-slate-400 mt-1">
+                Your Corporate Root CA private key stays air-gapped offline. CryptKeeper holds only signed Intermediate CAs (encrypted at rest by the barrier) to issue short-lived leaf certificates and automatically secure KMIP mTLS.
+              </p>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 items-stretch">
+              <div className="p-4 rounded-xl bg-slate-950/80 border border-slate-800 space-y-2">
+                <div className="flex items-center gap-2">
+                  <span className="w-6 h-6 rounded-full bg-slate-800 text-slate-200 text-xs font-semibold flex items-center justify-center">1</span>
+                  <Lock className="w-4 h-4 text-amber-400" />
+                  <span className="text-xs font-semibold text-white">External Offline Root CA</span>
+                </div>
+                <p className="text-xs text-slate-400 leading-relaxed">
+                  Never uploaded to CryptKeeper. Signs the PKCS#10 CSR exported from CryptKeeper once every 3–5 years.
+                </p>
+              </div>
+              <div className="p-4 rounded-xl bg-slate-950/80 border border-indigo-500/30 space-y-2">
+                <div className="flex items-center gap-2">
+                  <span className="w-6 h-6 rounded-full bg-indigo-600 text-white text-xs font-semibold flex items-center justify-center">2</span>
+                  <Award className="w-4 h-4 text-indigo-400" />
+                  <span className="text-xs font-semibold text-white">CryptKeeper Issuing Sub-CA</span>
+                </div>
+                <p className="text-xs text-slate-400 leading-relaxed">
+                  Activating a Sub-CA immediately hot-swaps KMIP <code className="text-indigo-300">:5696</code> server TLS across all HA pods (zero restarts) and publishes a live RFC 5280 CRL.
+                </p>
+              </div>
+              <div className="p-4 rounded-xl bg-slate-950/80 border border-emerald-500/30 space-y-2">
+                <div className="flex items-center gap-2">
+                  <span className="w-6 h-6 rounded-full bg-emerald-600 text-white text-xs font-semibold flex items-center justify-center">3</span>
+                  <Layers className="w-4 h-4 text-emerald-400" />
+                  <span className="text-xs font-semibold text-white">Workloads, KMIP &amp; ACME v2</span>
+                </div>
+                <p className="text-xs text-slate-400 leading-relaxed">
+                  Issue <code className="text-emerald-300">kmip-client</code>, <code className="text-emerald-300">tls-server</code>, or Post-Quantum Hybrid (<code className="text-emerald-300">ECDSA+ML-DSA-65</code>) certs manually or automatically via ACME v2.
+                </p>
+              </div>
+            </div>
+          </div>
+
+          {/* Quick-Start Action Cards */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <button
+              onClick={() => { setPkiTab('subcas'); setPanel('csr'); }}
+              className="p-5 rounded-xl bg-slate-900/70 border border-slate-800 hover:border-indigo-500/50 text-left transition space-y-2"
+            >
+              <div className="flex items-center justify-between">
+                <span className="text-sm font-semibold text-white flex items-center gap-2">
+                  <FileCode2 className="w-4 h-4 text-indigo-400" /> 1. Onboard Corporate Sub-CA (Production)
+                </span>
+                <ArrowRight className="w-4 h-4 text-slate-500" />
+              </div>
+              <p className="text-xs text-slate-400 leading-relaxed">
+                Generate a Sub-CA keypair inside CryptKeeper, export the CSR, sign it with your offline Root CA, and activate it to close the mTLS trust loop.
+              </p>
+            </button>
+
+            <button
+              onClick={async () => { await handleQuickDev(); setPkiTab('subcas'); }}
+              className="p-5 rounded-xl bg-slate-900/70 border border-slate-800 hover:border-indigo-500/50 text-left transition space-y-2"
+            >
+              <div className="flex items-center justify-between">
+                <span className="text-sm font-semibold text-white flex items-center gap-2">
+                  <Sparkles className="w-4 h-4 text-indigo-400" /> Quick Dev Sub-CA (Local Testing)
+                </span>
+                <ArrowRight className="w-4 h-4 text-slate-500" />
+              </div>
+              <p className="text-xs text-slate-400 leading-relaxed">
+                Spin up a ready-to-use Intermediate CA signed by an ephemeral external Root CA (root key discarded immediately) for local KMIP &amp; PKCS#11 testing.
+              </p>
+            </button>
+
+            <button
+              onClick={() => { setPkiTab('certs'); setIssuedBundle(null); setPanel('issue'); }}
+              disabled={activeCAs.length === 0}
+              className="p-5 rounded-xl bg-slate-900/70 border border-slate-800 hover:border-indigo-500/50 disabled:opacity-40 text-left transition space-y-2"
+            >
+              <div className="flex items-center justify-between">
+                <span className="text-sm font-semibold text-white flex items-center gap-2">
+                  <FileCheck2 className="w-4 h-4 text-emerald-400" /> Issue KMIP, mTLS or PQC Hybrid Cert
+                </span>
+                <ArrowRight className="w-4 h-4 text-slate-500" />
+              </div>
+              <p className="text-xs text-slate-400 leading-relaxed">
+                Mint an X.509 leaf certificate with keypair or sign an external CSR using classical ECDSA/RSA/Ed25519 or NIST FIPS 204 ML-DSA-65 Hybrid.
+              </p>
+            </button>
+
+            <button
+              onClick={() => setPkiTab('acme')}
+              className="p-5 rounded-xl bg-slate-900/70 border border-slate-800 hover:border-indigo-500/50 text-left transition space-y-2"
+            >
+              <div className="flex items-center justify-between">
+                <span className="text-sm font-semibold text-white flex items-center gap-2">
+                  <RefreshCw className="w-4 h-4 text-cyan-400" /> Automate TLS with Built-in ACME v2
+                </span>
+                <ArrowRight className="w-4 h-4 text-slate-500" />
+              </div>
+              <p className="text-xs text-slate-400 leading-relaxed">
+                Point Kubernetes pods, <code className="text-indigo-300">cryptkeeper-agent</code>, or ACME clients at <code className="text-indigo-300">/api/acme/directory</code> for zero-touch certificate renewal.
+              </p>
+            </button>
+          </div>
         </div>
       )}
 
@@ -471,10 +655,19 @@ export const PkiPage: React.FC = () => {
       )}
 
       {/* Intermediate CAs Grid */}
-      <div className="space-y-3">
-        <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-          Stored Intermediate / Subordinate CAs ({intermediates.length})
-        </h3>
+      {pkiTab === 'subcas' && (
+      <div className="space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+            Stored Intermediate / Subordinate CAs ({intermediates.length})
+          </h3>
+          <button
+            onClick={handleQuickDev}
+            className="px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-800 hover:border-indigo-500/40 text-xs font-medium text-indigo-300 flex items-center gap-1.5"
+          >
+            <Sparkles className="w-3.5 h-3.5" /> Quick Dev Sub-CA
+          </button>
+        </div>
         {intermediates.length === 0 ? (
           <div className="bg-slate-900/70 border border-slate-800 rounded-2xl p-6 grid grid-cols-1 lg:grid-cols-12 gap-6">
             <div className="lg:col-span-4 space-y-4 border-b lg:border-b-0 lg:border-r border-slate-800 pb-4 lg:pb-0 lg:pr-6">
@@ -638,8 +831,10 @@ export const PkiPage: React.FC = () => {
           </div>
         )}
       </div>
+      )}
 
       {/* Enterprise Full-Width Paginated Issued Certificates Table */}
+      {pkiTab === 'certs' && (
       <div className="bg-slate-900/70 border border-slate-800 rounded-2xl overflow-hidden">
         <div className="px-5 py-4 border-b border-slate-800/80 flex flex-wrap items-center justify-between gap-3">
           <h3 className="text-sm font-semibold text-white flex items-center gap-2">
@@ -759,6 +954,107 @@ export const PkiPage: React.FC = () => {
           onPageSizeChange={setCertPageSize}
         />
       </div>
+      )}
+
+      {/* ACME v2 Auto-Enrollment Tab */}
+      {pkiTab === 'acme' && (
+        <div className="space-y-5">
+          <div className="bg-slate-900/70 border border-slate-800 rounded-2xl p-5 space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-semibold text-white">Built-in RFC 8555 ACME v2 Auto-Enrollment Server</h3>
+                <p className="text-xs text-slate-400 mt-1">
+                  Automate short-lived TLS &amp; Post-Quantum Hybrid (<code className="text-indigo-300">ECDSA-P256 + ML-DSA-65</code>) certificate issuance for Kubernetes pods, ingress controllers, and internal services. Enrollment endpoints require a scoped <code className="text-indigo-300">ck_...</code> Service Token with <code className="text-indigo-300">pki:issue</code>.
+                </p>
+              </div>
+              <span className="px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 text-[11px] font-semibold">
+                RFC 8555 Active
+              </span>
+            </div>
+
+            <div className="p-3.5 rounded-xl bg-slate-950 border border-slate-800 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="text-[11px] uppercase tracking-wider text-slate-500">ACME v2 Discovery Directory URL</div>
+                <div className="font-mono text-xs text-indigo-300 mt-0.5">{acmeDirectoryURL}</div>
+              </div>
+              <button
+                onClick={() => copyText(acmeDirectoryURL, 'ACME v2 Directory URL')}
+                className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 flex items-center gap-1.5"
+              >
+                <Copy className="w-3.5 h-3.5" /> Copy URL
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              <div className="p-4 rounded-xl bg-slate-950 border border-slate-800 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold text-white">Kubernetes Sidecar / Agent (PQC Hybrid)</span>
+                  <button
+                    onClick={() =>
+                      copyText(
+                        `cryptkeeper-agent --once \\\n  --addr ${window.location.origin} \\\n  --token ck_your_pki_token \\\n  --acme-domains app.default.svc.cluster.local \\\n  --pqc-hybrid=true`,
+                        'cryptkeeper-agent command',
+                      )
+                    }
+                    className="text-xs text-indigo-400 flex items-center gap-1"
+                  >
+                    <Copy className="w-3 h-3" /> Copy
+                  </button>
+                </div>
+                <pre className="font-mono text-[11px] text-slate-300 overflow-x-auto leading-relaxed">{`cryptkeeper-agent --once \\
+  --addr ${window.location.origin} \\
+  --token ck_your_pki_token \\
+  --acme-domains app.default.svc.cluster.local \\
+  --pqc-hybrid=true`}</pre>
+              </div>
+
+              <div className="p-4 rounded-xl bg-slate-950 border border-slate-800 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold text-white">ACME v2 Endpoints</span>
+                  <span className="text-[11px] text-slate-500">Auth: Bearer + pki:issue</span>
+                </div>
+                <div className="space-y-1.5 text-[11px] font-mono text-slate-300">
+                  <div><span className="text-emerald-400">GET </span> /api/acme/directory <span className="text-slate-500">(public)</span></div>
+                  <div><span className="text-emerald-400">HEAD</span> /api/acme/new-nonce <span className="text-slate-500">(public)</span></div>
+                  <div><span className="text-indigo-400">POST</span> /api/acme/new-account</div>
+                  <div><span className="text-indigo-400">POST</span> /api/acme/new-order</div>
+                  <div><span className="text-indigo-400">POST</span> /api/acme/finalize/:orderId</div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div className="bg-slate-900/70 border border-slate-800 rounded-2xl p-5 space-y-3">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-white">Recent ACME v2 Orders ({acmeOrders.length})</h3>
+              <button onClick={load} className="text-xs text-indigo-400 hover:text-indigo-300 flex items-center gap-1">
+                <RefreshCw className="w-3.5 h-3.5" /> Refresh
+              </button>
+            </div>
+            {acmeOrders.length === 0 ? (
+              <p className="text-xs text-slate-500 py-6 text-center">
+                No ACME v2 orders yet. Run <code className="text-slate-300">cryptkeeper-agent --acme-domains ...</code> to enroll your first automated certificate.
+              </p>
+            ) : (
+              <div className="space-y-2">
+                {acmeOrders.map((o) => (
+                  <div key={o.id} className="p-3 rounded-xl bg-slate-950 border border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div>
+                      <div className="font-semibold text-white">{(o.domains || []).join(', ')}</div>
+                      <div className="text-[11px] text-slate-500 font-mono mt-0.5">Order ID: {o.id}</div>
+                    </div>
+                    <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 text-[11px] font-semibold uppercase">
+                      {o.status}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      </SectionRail>
 
       {/* Slide-Over Certificate Object Drawer */}
       <SlideOverDrawer
