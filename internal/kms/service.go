@@ -234,11 +234,30 @@ func (m *MemoryStore) WipeKeyMaterial(keyID string) error {
 
 // Service is the unified KMaaS + Post-Quantum Cryptography engine.
 type Service struct {
-	store      Store
-	memStore   *MemoryStore
-	registry   *backends.Registry
-	wal        *wal.WAL
-	barrierKey []byte // 32-byte AES-256-GCM key protecting stored key material & backend credentials
+	store         Store
+	memStore      *MemoryStore
+	registry      *backends.Registry
+	wal           *wal.WAL
+	barrierKey    []byte // 32-byte AES-256-GCM key protecting stored key material & backend credentials
+	onBackendMiss func() // Optional HA hook to reload backends from PostgreSQL on registry miss
+}
+
+// SetBackendSyncHook registers an HA reload callback invoked automatically whenever a
+// requested backend ID is not yet present in this pod's in-memory registry (covers HTTP + KMIP).
+func (s *Service) SetBackendSyncHook(fn func()) {
+	s.onBackendMiss = fn
+}
+
+func (s *Service) getProvider(backendID string) (backends.Provider, error) {
+	prov, err := s.registry.Get(backendID)
+	if err == nil {
+		return prov, nil
+	}
+	if s.onBackendMiss != nil {
+		s.onBackendMiss()
+		return s.registry.Get(backendID)
+	}
+	return nil, err
 }
 
 // DeriveBarrierKey derives the 32-byte KMS barrier key from master key material.
@@ -339,7 +358,7 @@ func (s *Service) appendWAL(op, resource, actor string, payload map[string]inter
 
 func (s *Service) wrapMaterial(backendID, keyID string, version int, material []byte) ([]byte, error) {
 	aad := []byte(fmt.Sprintf("%s:v%d", keyID, version))
-	prov, err := s.registry.Get(backendID)
+	prov, err := s.getProvider(backendID)
 	if err != nil {
 		return encryptAESGCM(s.barrierKey, material, aad)
 	}
@@ -351,7 +370,7 @@ func (s *Service) unwrapMaterial(backendID, keyID string, version int, encrypted
 		return nil, ErrKeyDestroyed
 	}
 	aad := []byte(fmt.Sprintf("%s:v%d", keyID, version))
-	prov, err := s.registry.Get(backendID)
+	prov, err := s.getProvider(backendID)
 	if err != nil {
 		return decryptAESGCM(s.barrierKey, encrypted, aad)
 	}
@@ -375,7 +394,7 @@ func (s *Service) CreateKey(req CreateKeyRequest) (*models.ManagedKey, error) {
 	if backendID == "" {
 		backendID = "postgres"
 	}
-	prov, err := s.registry.Get(backendID)
+	prov, err := s.getProvider(backendID)
 	if err != nil {
 		return nil, err
 	}
@@ -544,7 +563,7 @@ func (s *Service) ImportKey(req CreateKeyRequest, rawMaterial, publicKey []byte)
 	if backendID == "" {
 		backendID = "postgres"
 	}
-	prov, err := s.registry.Get(backendID)
+	prov, err := s.getProvider(backendID)
 	if err != nil {
 		return nil, err
 	}
@@ -634,7 +653,7 @@ func (s *Service) RotateKey(idOrName, actor string) (*models.ManagedKey, error) 
 	)
 
 	if key.KeyMode == "cloud-native" || key.KeyMode == "cloud-byok" {
-		prov, err := s.registry.Get(key.BackendID)
+		prov, err := s.getProvider(key.BackendID)
 		if err != nil {
 			return nil, err
 		}
@@ -717,7 +736,7 @@ func (s *Service) SetKeyState(idOrName string, newState models.KeyState, actor s
 
 	// Mirror NIST/KMIP lifecycle transitions to the external Cloud KMS before committing locally
 	if key.KeyMode == "cloud-native" || key.KeyMode == "cloud-byok" {
-		if prov, err := s.registry.Get(key.BackendID); err == nil {
+		if prov, err := s.getProvider(key.BackendID); err == nil {
 			if provisioner, ok := prov.(backends.CloudKeyProvisioner); ok {
 				switch newState {
 				case models.KeyStateActive:
@@ -855,7 +874,7 @@ func (s *Service) Encrypt(idOrName string, plaintext, aad []byte) (string, int, 
 		return "", 0, fmt.Errorf("%w: state is %s", ErrKeyNotActive, key.State)
 	}
 	if key.KeyMode == "cloud-native" || key.KeyMode == "cloud-byok" {
-		prov, err := s.registry.Get(key.BackendID)
+		prov, err := s.getProvider(key.BackendID)
 		if err != nil {
 			return "", 0, err
 		}
@@ -913,7 +932,7 @@ func (s *Service) Decrypt(idOrName, ciphertext string, aad []byte) ([]byte, erro
 	}
 
 	if key.KeyMode == "cloud-native" || key.KeyMode == "cloud-byok" {
-		prov, err := s.registry.Get(key.BackendID)
+		prov, err := s.getProvider(key.BackendID)
 		if err != nil {
 			return nil, err
 		}

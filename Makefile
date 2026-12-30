@@ -1,88 +1,58 @@
-# CryptKeeper on Rancher Desktop (local Kubernetes)
-#
-# Typical loop after a code change:
-#   make deploy        build images, helm upgrade, wait for rollout
-#   make pf            port-forward KMIP :5696 and API :8000 to localhost
-#   make verify-kmip   show the issuer of the cert the KMIP listener presents
-#
-# Overrides (examples):
-#   make deploy NS=cryptkeeper RELEASE=ck TAG=dev
-#   make deploy ENV=production JWT_KEY=<32+ chars> DB_PASSWORD=<strong>
-#
-# Rancher Desktop notes:
-# - With the dockerd (moby) runtime, `docker build` images are directly
-#   visible to the cluster, which is what the chart expects
-#   (cryptkeeper-server:local / cryptkeeper-ui:local, pullPolicy IfNotPresent).
-# - With the containerd runtime, build with nerdctl into the k8s.io
-#   namespace instead:  make deploy BUILD_CMD="nerdctl --namespace k8s.io build"
+SHELL := /bin/bash
+RD_BIN := $(HOME)/.rd/bin
+export PATH := $(RD_BIN):$(PATH)
 
-RELEASE   ?= cryptkeeper
-NS        ?= cryptkeeper
-ENV       ?= development
-TAG       ?= local
-CHART     := charts/cryptkeeper
-SERVER_IMG := cryptkeeper-server:$(TAG)
-UI_IMG     := cryptkeeper-ui:$(TAG)
+DOCKER := $(shell command -v docker 2>/dev/null || echo $(RD_BIN)/docker)
+KUBECTL := $(shell command -v kubectl 2>/dev/null || echo $(RD_BIN)/kubectl)
+HELM := $(shell command -v helm 2>/dev/null || echo $(RD_BIN)/helm)
 
-BUILD_CMD ?= docker build
-KUBECTL   ?= kubectl
-HELM      ?= helm
+NAMESPACE := cryptkeeper
+SERVER_IMAGE := cryptkeeper-server:local
+UI_IMAGE := cryptkeeper-ui:local
 
-# Extra helm values for production installs; empty (and unused) for dev.
-ifeq ($(ENV),production)
-HELM_SETS := --set env=production --set jwtKey=$(JWT_KEY) --set postgres.password=$(DB_PASSWORD)
-else
-HELM_SETS := --set env=development
-endif
+.PHONY: test vet ui-build docker-server docker-ui docker-build k8s-restart k8s-status k8s-deploy port-forward-kmip helm-lint
 
-.PHONY: help build build-server build-ui deploy upgrade restart status logs pf verify-kmip lint template uninstall repair-postgres
+vet:
+	go vet ./...
 
-help: ## Show this help
-	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-14s %s\n", $$1, $$2}'
+test: vet
+	go test -race ./...
 
-build: build-server build-ui ## Build both images
+ui-build:
+	cd cryptkeeper-ui && npm run build
 
-build-server: ## Build the server image
-	$(BUILD_CMD) -t $(SERVER_IMG) .
+docker-server:
+	$(DOCKER) build -t $(SERVER_IMAGE) .
 
-build-ui: ## Build the console UI image
-	$(BUILD_CMD) -t $(UI_IMG) ./cryptkeeper-ui
+docker-ui:
+	cd cryptkeeper-ui && $(DOCKER) build -t $(UI_IMAGE) .
 
-deploy: build ## Build images and deploy/upgrade the Helm release
-	$(HELM) upgrade --install $(RELEASE) $(CHART) -n $(NS) --create-namespace $(HELM_SETS) --set image.tag=$(TAG) --set ui.image.tag=$(TAG)
-	$(KUBECTL) rollout restart deployment -n $(NS) -l app.kubernetes.io/instance=$(RELEASE)
-	$(KUBECTL) rollout status deployment -n $(NS) -l app.kubernetes.io/instance=$(RELEASE) --timeout=180s
-	@echo "Deployed. Console: http://cryptkeeper.local  |  KMIP: run 'make pf' then connect to 127.0.0.1:5696"
+docker-build: docker-server docker-ui
 
-upgrade: ## Helm upgrade only (no image rebuild)
-	$(HELM) upgrade --install $(RELEASE) $(CHART) -n $(NS) --create-namespace $(HELM_SETS) --set image.tag=$(TAG) --set ui.image.tag=$(TAG)
+k8s-restart:
+	$(KUBECTL) rollout restart deployment/cryptkeeper deployment/cryptkeeper-ui -n $(NAMESPACE)
+	$(KUBECTL) rollout status deployment/cryptkeeper -n $(NAMESPACE) --timeout=120s
+	$(KUBECTL) rollout status deployment/cryptkeeper-ui -n $(NAMESPACE) --timeout=120s
 
-restart: ## Restart all CryptKeeper deployments (picks up rebuilt :local images)
-	$(KUBECTL) rollout restart deployment -n $(NS) -l app.kubernetes.io/instance=$(RELEASE)
-	$(KUBECTL) rollout status deployment -n $(NS) -l app.kubernetes.io/instance=$(RELEASE) --timeout=180s
+k8s-deploy: docker-build k8s-restart
 
-status: ## Show pods, services and ingress for the release
-	$(KUBECTL) get pods,svc,ingress -n $(NS) -l app.kubernetes.io/instance=$(RELEASE)
+k8s-status:
+	@echo "=== Pods & Endpoints ($(NAMESPACE)) ==="
+	$(KUBECTL) get pods,endpoints,ingress -n $(NAMESPACE)
+	@echo "=== Checking for stray duplicate releases ==="
+	$(HELM) list -A
 
-logs: ## Tail server logs (Ctrl-C to stop)
-	$(KUBECTL) logs -n $(NS) -l app.kubernetes.io/name=cryptkeeper,app.kubernetes.io/instance=$(RELEASE),app.kubernetes.io/component=server --tail=200 -f --max-log-requests=10
+port-forward-kmip:
+	$(KUBECTL) port-forward -n $(NAMESPACE) svc/cryptkeeper 5696:5696
 
-pf: ## Port-forward KMIP 5696 and API 8000 to localhost (Ctrl-C to stop)
-	$(KUBECTL) port-forward -n $(NS) svc/$(RELEASE) 5696:5696 8000:8000
-
-verify-kmip: ## Print the issuer/subject of the KMIP server certificate (needs 'make pf' running)
-	@echo | openssl s_client -connect 127.0.0.1:5696 -showcerts 2>/dev/null | openssl x509 -noout -issuer -subject
-	@echo "PKI-issued server cert should read: issuer ... CryptKeeper Issuing Intermediate CA"
-
-lint: ## Helm lint the chart
-	$(HELM) lint $(CHART) $(HELM_SETS)
-
-template: ## Render the chart locally (no cluster changes)
-	$(HELM) template $(RELEASE) $(CHART) -n $(NS) $(HELM_SETS) | head -100
-
-uninstall: ## Remove the Helm release (Postgres data in emptyDir/PVC handling unchanged)
-	$(HELM) uninstall $(RELEASE) -n $(NS)
-
-repair-postgres: ## One-time fix when the chart's StatefulSet selector/claim template drifted (immutable fields): delete the StatefulSet orphaning its pod, keeping the PVC and data; then run 'make deploy'
-	$(KUBECTL) delete statefulset $(RELEASE)-postgres -n $(NS) --cascade=orphan
-	@echo "StatefulSet deleted, pod and PVC kept. Now run: make deploy"
+helm-lint:
+	$(HELM) lint ./charts/cryptkeeper
+	$(HELM) template cryptkeeper ./charts/cryptkeeper -n $(NAMESPACE) \
+		--set env=development \
+		--set existingMasterKeySecret=cryptkeeper-master-key > /dev/null
+	@echo "Verifying production guard rejects default secrets..."
+	@if $(HELM) template cryptkeeper ./charts/cryptkeeper -n $(NAMESPACE) > /dev/null 2>&1; then \
+		echo "ERROR: Helm production guard failed to reject default secrets!"; exit 1; \
+	else \
+		echo "OK: Helm production guard rejected default secrets."; \
+	fi

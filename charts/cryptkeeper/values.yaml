@@ -38,7 +38,10 @@ postgres:
 
 # Override in production (>= 32 random chars): --set jwtKey=<strong-secret>
 jwtKey: "cryptkeeper-k8s-dev-jwt-secret-change-in-prod"
-# Shared Tink binary master.key (base64). Optional: leave empty or pass via --set-string masterKey=...
+# Shared Tink binary master.key. Required in multi-replica HA mode so all pods share one barrier key.
+# Either reference a pre-created K8s Secret containing key "master.key" (recommended):
+existingMasterKeySecret: ""
+# Or pass inline via --set-file masterKey=master.key:
 masterKey: ""
 
 # In multi-replica HA mode, PostgreSQL is the durable cluster source of truth.

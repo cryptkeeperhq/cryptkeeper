@@ -6,6 +6,9 @@
   {{- if or (empty .Values.postgres.password) (eq .Values.postgres.password "mysecretpassword") (eq .Values.postgres.password "postgres") (eq .Values.postgres.password "password") }}
     {{- fail "SECURITY ERROR: Refusing to render Helm chart in production mode with default postgres.password. Pass --set postgres.password=<strong-password> (or --set env=development for local dev)." }}
   {{- end }}
+  {{- if and (gt (int .Values.replicaCount) 1) (empty .Values.masterKey) (empty .Values.existingMasterKeySecret) }}
+    {{- fail "HA ERROR: replicaCount > 1 requires a shared master.key across all pods. Pass --set existingMasterKeySecret=cryptkeeper-master-key or --set-file masterKey=master.key." }}
+  {{- end }}
 {{- end }}
 apiVersion: v1
 kind: Secret
@@ -139,7 +142,7 @@ spec:
               mountPath: /app/config.yaml
               subPath: config.yaml
               readOnly: true
-            {{- if .Values.masterKey }}
+            {{- if or .Values.masterKey .Values.existingMasterKeySecret }}
             - name: master-key
               mountPath: /app/master.key
               subPath: master.key
@@ -152,10 +155,10 @@ spec:
         - name: config
           configMap:
             name: {{ include "cryptkeeper.fullname" . }}-config
-        {{- if .Values.masterKey }}
+        {{- if or .Values.masterKey .Values.existingMasterKeySecret }}
         - name: master-key
           secret:
-            secretName: {{ include "cryptkeeper.fullname" . }}-secrets
+            secretName: {{ default (printf "%s-secrets" (include "cryptkeeper.fullname" .)) .Values.existingMasterKeySecret }}
             items:
               - key: master.key
                 path: master.key

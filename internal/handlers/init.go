@@ -125,6 +125,18 @@ func Init(config *config.Config) *Handler {
 			config.Logger.Info("Cluster-wide PostgreSQL Encrypted WAL active", "node_id", coord.NodeID(), "lsn", walLog.Status().CurrentLSN)
 		}
 	}
+	// Reload custom KMS backends from PostgreSQL on any registry miss (covers both HTTP and KMIP in HA)
+	kmsSvc.SetBackendSyncHook(func() {
+		var recs []models.KeyBackendRecord
+		if err := db.Model(&recs).Select(); err == nil {
+			for _, rec := range recs {
+				if cfgMap, decErr := kmsSvc.DecryptConfig(rec.EncryptedConfig); decErr == nil {
+					_, _ = kmsSvc.Registry().RegisterFromConfig(rec.ID, rec.Name, backends.BackendType(rec.Type), rec.Description, rec.TenantID, cfgMap)
+				}
+			}
+		}
+	})
+
 	// Reload or remove custom KMS backends automatically when another node broadcasts a change
 	coord.Subscribe(func(ev cluster.Event) {
 		switch ev.Type {
