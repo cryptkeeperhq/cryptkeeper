@@ -21,6 +21,10 @@ import {
   Tag,
   Shield,
   X,
+  Cloud,
+  Server,
+  Zap,
+  ChevronRight,
 } from 'lucide-react';
 import { api } from '../api';
 import { copyToClipboard } from '../utils/clipboard';
@@ -50,7 +54,7 @@ export const KmsPage: React.FC = () => {
   const [filterState, setFilterState] = useState<string>('all');
   const [filterAlg, setFilterAlg] = useState<string>('all');
   const [filterBackend, setFilterBackend] = useState<string>('all');
-  const [hideDestroyed, setHideDestroyed] = useState<boolean>(false);
+  const [hideDestroyed, setHideDestroyed] = useState<boolean>(true);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(25);
 
@@ -354,7 +358,7 @@ export const KmsPage: React.FC = () => {
     return keys.filter((k) => {
       if (filterClass === 'pqc' && !k.is_pqc) return false;
       if (filterClass === 'classical' && k.is_pqc) return false;
-      if (hideDestroyed && k.state === 'Destroyed') return false;
+      if (hideDestroyed && filterState !== 'Destroyed' && k.state === 'Destroyed') return false;
       if (filterState !== 'all' && k.state !== filterState) return false;
       if (filterAlg !== 'all' && k.algorithm !== filterAlg) return false;
       if (filterBackend !== 'all' && (k.backend_type || 'postgres') !== filterBackend) return false;
@@ -372,7 +376,7 @@ export const KmsPage: React.FC = () => {
   }, [filteredKeys, page, pageSize]);
 
   const hasActiveFilters =
-    search !== '' || filterClass !== 'all' || filterState !== 'all' || filterAlg !== 'all' || filterBackend !== 'all' || hideDestroyed;
+    search !== '' || filterClass !== 'all' || filterState !== 'all' || filterAlg !== 'all' || filterBackend !== 'all' || !hideDestroyed;
 
   const clearFilters = () => {
     setSearch('');
@@ -380,8 +384,67 @@ export const KmsPage: React.FC = () => {
     setFilterState('all');
     setFilterAlg('all');
     setFilterBackend('all');
-    setHideDestroyed(false);
+    setHideDestroyed(true);
     setPage(1);
+  };
+
+  const kpi = useMemo(() => {
+    const live = keys.filter((k) => k.state !== 'Destroyed');
+    const active = live.filter((k) => k.state === 'Active');
+    const pqcActive = active.filter((k) => k.is_pqc).length;
+    const cloudCMK = live.filter((k) => !!k.external_ref).length;
+    const autoRot = active.filter((k) => (k.rotation_interval_days || 0) > 0).length;
+    return {
+      totalLive: live.length,
+      activeCount: active.length,
+      pqcActive,
+      pqcPct: active.length > 0 ? Math.round((pqcActive / active.length) * 100) : 0,
+      cloudCMK,
+      autoRot,
+      destroyedCount: keys.length - live.length,
+    };
+  }, [keys]);
+
+  const algMap = useMemo(() => {
+    const m: Record<string, AlgorithmInfo> = {};
+    algorithms.forEach((a) => { m[a.name] = a; });
+    return m;
+  }, [algorithms]);
+
+  const keyIconMeta = (k: ManagedKey) => {
+    if (k.external_ref) {
+      return {
+        icon: <Cloud className="w-4 h-4 text-cyan-400" />,
+        box: 'bg-cyan-500/10 border-cyan-500/25',
+      };
+    }
+    if (k.is_pqc) {
+      return {
+        icon: <Cpu className="w-4 h-4 text-purple-400" />,
+        box: 'bg-purple-500/10 border-purple-500/25',
+      };
+    }
+    if (k.key_type === 'asymmetric' || k.key_type === 'mac') {
+      return {
+        icon: <FileSignature className="w-4 h-4 text-indigo-400" />,
+        box: 'bg-indigo-500/10 border-indigo-500/25',
+      };
+    }
+    return {
+      icon: <Lock className="w-4 h-4 text-emerald-400" />,
+      box: 'bg-emerald-500/10 border-emerald-500/25',
+    };
+  };
+
+  const backendBadge = (typ?: string) => {
+    const t = typ || 'postgres';
+    if (t === 'aws-kms') return { icon: <Cloud className="w-3 h-3 text-cyan-400" />, label: 'AWS KMS' };
+    if (t === 'azure-kms') return { icon: <Cloud className="w-3 h-3 text-cyan-400" />, label: 'Azure KV' };
+    if (t === 'azure-hsm') return { icon: <Server className="w-3 h-3 text-emerald-400" />, label: 'Azure HSM' };
+    if (t === 'gcp-kms') return { icon: <Cloud className="w-3 h-3 text-cyan-400" />, label: 'GCP KMS' };
+    if (t === 'softhsm') return { icon: <Server className="w-3 h-3 text-emerald-400" />, label: 'SoftHSM' };
+    if (t === 'memory') return { icon: <Zap className="w-3 h-3 text-amber-400" />, label: 'In-Memory' };
+    return { icon: <Database className="w-3 h-3 text-indigo-400" />, label: 'PostgreSQL' };
   };
 
   const selectedAlgInfo = useMemo(() => algorithms.find((a) => a.name === selected?.algorithm), [algorithms, selected?.algorithm]);
@@ -410,16 +473,67 @@ export const KmsPage: React.FC = () => {
         <div>
           <h2 className="text-xl font-semibold text-white">KMS &amp; Post-Quantum Keys</h2>
           <p className="text-sm text-slate-400 mt-0.5">
-            {keys.length} managed keys · {keys.filter((k) => k.is_pqc && k.state === 'Active').length} active Post-Quantum · Click any row to inspect or operate
+            Unified lifecycle management for NIST FIPS 203/204 Post-Quantum, Classical, and Cloud CMK keys
           </p>
         </div>
         <button
-          onClick={() => setShowCreate((v) => !v)}
-          className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-sm font-medium text-white flex items-center gap-2 transition"
+          onClick={() => { setError(''); setShowCreate(true); }}
+          className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-medium text-white flex items-center gap-2 transition"
         >
           <Plus className="w-4 h-4" />
           New Key
         </button>
+      </div>
+
+      {/* Enterprise KPI Strip */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
+        <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-4 flex items-center justify-between gap-3">
+          <div>
+            <div className="text-[11px] font-medium uppercase tracking-wider text-slate-400">Active Keys</div>
+            <div className="text-2xl font-semibold text-white mt-0.5 tabular-nums">{kpi.activeCount}</div>
+            <div className="text-[11px] text-slate-500 mt-0.5">
+              {kpi.totalLive} live{kpi.destroyedCount > 0 ? ` · ${kpi.destroyedCount} destroyed` : ''}
+            </div>
+          </div>
+          <div className="w-9 h-9 rounded-xl bg-indigo-500/10 border border-indigo-500/25 flex items-center justify-center shrink-0">
+            <KeyRound className="w-4 h-4 text-indigo-400" />
+          </div>
+        </div>
+
+        <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-4 flex items-center justify-between gap-3">
+          <div>
+            <div className="text-[11px] font-medium uppercase tracking-wider text-slate-400">Post-Quantum</div>
+            <div className="text-2xl font-semibold text-white mt-0.5 tabular-nums">{kpi.pqcActive}</div>
+            <div className="text-[11px] text-slate-500 mt-0.5">{kpi.pqcPct}% of active inventory</div>
+          </div>
+          <div className="w-9 h-9 rounded-xl bg-purple-500/10 border border-purple-500/25 flex items-center justify-center shrink-0">
+            <Cpu className="w-4 h-4 text-purple-400" />
+          </div>
+        </div>
+
+        <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-4 flex items-center justify-between gap-3">
+          <div>
+            <div className="text-[11px] font-medium uppercase tracking-wider text-slate-400">Cloud CMK / BYOK</div>
+            <div className="text-2xl font-semibold text-white mt-0.5 tabular-nums">{kpi.cloudCMK}</div>
+            <div className="text-[11px] text-slate-500 mt-0.5">AWS KMS &amp; Azure Key Vault</div>
+          </div>
+          <div className="w-9 h-9 rounded-xl bg-cyan-500/10 border border-cyan-500/25 flex items-center justify-center shrink-0">
+            <Cloud className="w-4 h-4 text-cyan-400" />
+          </div>
+        </div>
+
+        <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-4 flex items-center justify-between gap-3">
+          <div>
+            <div className="text-[11px] font-medium uppercase tracking-wider text-slate-400">Auto-Rotating</div>
+            <div className="text-2xl font-semibold text-white mt-0.5 tabular-nums">{kpi.autoRot}</div>
+            <div className="text-[11px] text-slate-500 mt-0.5">
+              {kpi.activeCount - kpi.autoRot} manual rotation
+            </div>
+          </div>
+          <div className="w-9 h-9 rounded-xl bg-emerald-500/10 border border-emerald-500/25 flex items-center justify-center shrink-0">
+            <RotateCw className="w-4 h-4 text-emerald-400" />
+          </div>
+        </div>
       </div>
 
       {/* Top Filter & Search Bar */}
@@ -491,19 +605,30 @@ export const KmsPage: React.FC = () => {
         </div>
       )}
 
-      {/* Create Key Panel */}
-      {showCreate && (
-        <div className="bg-slate-900 border border-indigo-500/30 rounded-2xl p-6 shadow-xl">
-          <h3 className="text-base font-semibold text-white mb-4 flex items-center gap-2">
-            <Sparkles className="w-4 h-4 text-purple-400" /> Create Managed Cryptographic Key
-          </h3>
-          <form onSubmit={handleCreate} className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            <div>
-              <label className="block text-xs font-medium text-slate-400 mb-1.5">Key Name</label>
-              <input type="text" required value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="prod-pqc-signing-key" className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-sm text-white" />
+      {/* Create Key Slide-Over Drawer */}
+      <SlideOverDrawer
+        open={showCreate}
+        onClose={() => setShowCreate(false)}
+        title="Create Managed Cryptographic Key"
+        subtitle="Generate a Post-Quantum, Classical, or Cloud CMK key with full NIST lifecycle control"
+      >
+        <form onSubmit={handleCreate} className="space-y-5">
+          {error && (
+            <div className="p-3 rounded-xl bg-red-500/10 border border-red-500/30 text-red-300 text-xs flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0" /> <span>{error}</span>
             </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-400 mb-1.5">Target Backend</label>
+          )}
+
+          <div className="space-y-1.5">
+            <label className="block text-xs font-medium text-slate-300">
+              Key Name <span className="text-red-400">*</span>
+            </label>
+            <input type="text" required value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="prod-pqc-signing-key" className="w-full px-3 py-2 bg-slate-950 border border-slate-800 focus:border-indigo-500 rounded-lg text-sm text-white outline-none" />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+            <div className="space-y-1.5">
+              <label className="block text-xs font-medium text-slate-300">Target Storage Backend</label>
               <select
                 value={newBackend}
                 onChange={(e) => {
@@ -517,14 +642,15 @@ export const KmsPage: React.FC = () => {
                     setNewKeyMode('local');
                   }
                 }}
-                className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-sm text-white"
+                className="w-full px-3 py-2 bg-slate-950 border border-slate-800 focus:border-indigo-500 rounded-lg text-sm text-white outline-none"
               >
                 {backends.map((b) => <option key={b.id} value={b.id}>{b.name} ({b.type})</option>)}
               </select>
             </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-400 mb-1.5">Algorithm</label>
-              <select value={newAlg} onChange={(e) => setNewAlg(e.target.value)} className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-sm text-white">
+
+            <div className="space-y-1.5">
+              <label className="block text-xs font-medium text-slate-300">Algorithm</label>
+              <select value={newAlg} onChange={(e) => setNewAlg(e.target.value)} className="w-full px-3 py-2 bg-slate-950 border border-slate-800 focus:border-indigo-500 rounded-lg text-sm text-white outline-none">
                 {availableAlgorithms.some((a) => a.is_pqc) && (
                   <optgroup label="Post-Quantum (NIST FIPS 203 / 204)">
                     {availableAlgorithms.filter((a) => a.is_pqc).map((a) => <option key={a.name} value={a.name}>{a.name} — {a.standard}</option>)}
@@ -535,66 +661,70 @@ export const KmsPage: React.FC = () => {
                 </optgroup>
               </select>
             </div>
+          </div>
 
-            {isCloudProvisionableBackend && (
-              <div>
-                <label className="block text-xs font-medium text-slate-400 mb-1.5">Key Custody / Provisioning Mode</label>
-                <select
-                  value={newKeyMode}
-                  onChange={(e) => {
-                    const m = e.target.value as 'local' | 'cloud-native' | 'cloud-byok';
-                    setNewKeyMode(m);
-                    if (m === 'cloud-byok') setNewAlg('AES-256-GCM');
-                    else if (m === 'cloud-native') setNewAlg(selectedBackendObj?.type === 'aws-kms' ? 'AES-256-GCM' : 'RSA-2048');
-                  }}
-                  className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-sm text-white"
-                >
-                  <option value="cloud-native">Cloud-Native CMK (Generated in Cloud, ARN/URL returned)</option>
-                  {selectedBackendObj?.type === 'aws-kms' && (
-                    <option value="cloud-byok">Cloud BYOK (Generated in CryptKeeper, Imported + Kill-Switch)</option>
-                  )}
-                  <option value="local">Local Key (Wrapped by Cloud KEK, stored in Postgres)</option>
-                </select>
-              </div>
-            )}
+          {isCloudProvisionableBackend && (
+            <div className="space-y-1.5">
+              <label className="block text-xs font-medium text-slate-300">Key Custody / Provisioning Mode</label>
+              <select
+                value={newKeyMode}
+                onChange={(e) => {
+                  const m = e.target.value as 'local' | 'cloud-native' | 'cloud-byok';
+                  setNewKeyMode(m);
+                  if (m === 'cloud-byok') setNewAlg('AES-256-GCM');
+                  else if (m === 'cloud-native') setNewAlg(selectedBackendObj?.type === 'aws-kms' ? 'AES-256-GCM' : 'RSA-2048');
+                }}
+                className="w-full px-3 py-2 bg-slate-950 border border-slate-800 focus:border-indigo-500 rounded-lg text-sm text-white outline-none"
+              >
+                <option value="cloud-native">Cloud-Native CMK (Generated in Cloud, ARN/URL returned)</option>
+                {selectedBackendObj?.type === 'aws-kms' && (
+                  <option value="cloud-byok">Cloud BYOK (Generated in CryptKeeper, Imported + Kill-Switch)</option>
+                )}
+                <option value="local">Local Key (Wrapped by Cloud KEK, stored in Postgres)</option>
+              </select>
+            </div>
+          )}
 
-            <div>
-              <label className="block text-xs font-medium text-slate-400 mb-1.5">Initial Lifecycle State</label>
-              <select value={newInitialState} onChange={(e) => setNewInitialState(e.target.value as 'Active' | 'Pre-Active')} className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-sm text-white">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+            <div className="space-y-1.5">
+              <label className="block text-xs font-medium text-slate-300">Initial Lifecycle State</label>
+              <select value={newInitialState} onChange={(e) => setNewInitialState(e.target.value as 'Active' | 'Pre-Active')} className="w-full px-3 py-2 bg-slate-950 border border-slate-800 focus:border-indigo-500 rounded-lg text-sm text-white outline-none">
                 <option value="Active">Active (Ready immediately)</option>
                 <option value="Pre-Active">Pre-Active (Created disabled)</option>
               </select>
             </div>
-
-            <div className={isCloudProvisionableBackend ? '' : 'md:col-span-2'}>
-              <label className="block text-xs font-medium text-slate-400 mb-1.5">Description</label>
-              <input type="text" value={newDesc} onChange={(e) => setNewDesc(e.target.value)} placeholder="e.g. S3 prod-analytics bucket CMK" className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-sm text-white" />
+            <div className="space-y-1.5">
+              <label className="block text-xs font-medium text-slate-300">Description (Optional)</label>
+              <input type="text" value={newDesc} onChange={(e) => setNewDesc(e.target.value)} placeholder="e.g. S3 prod-analytics bucket CMK" className="w-full px-3 py-2 bg-slate-950 border border-slate-800 focus:border-indigo-500 rounded-lg text-sm text-white outline-none" />
             </div>
+          </div>
 
-            {isCloudCMKMode && selectedBackendObj?.type === 'aws-kms' && (
-              <div className="md:col-span-3">
-                <label className="block text-xs font-medium text-slate-400 mb-1.5">Optional Cloud Key Policy JSON (AWS KMS)</label>
-                <textarea rows={2} value={newKeyPolicy} onChange={(e) => setNewKeyPolicy(e.target.value)} placeholder='Optional override for backend default_key_policy (e.g. S3 bucket policy grant)' className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-xs font-mono text-white" />
-              </div>
-            )}
+          {isCloudCMKMode && selectedBackendObj?.type === 'aws-kms' && (
+            <div className="space-y-1.5">
+              <label className="block text-xs font-medium text-slate-300">Optional Cloud Key Policy JSON (AWS KMS)</label>
+              <textarea rows={3} value={newKeyPolicy} onChange={(e) => setNewKeyPolicy(e.target.value)} placeholder='Optional override for backend default_key_policy (e.g. S3 bucket policy grant)' className="w-full px-3 py-2 bg-slate-950 border border-slate-800 focus:border-indigo-500 rounded-lg text-xs font-mono text-white outline-none" />
+            </div>
+          )}
 
-            <div className="md:col-span-3 px-3.5 py-2.5 rounded-xl bg-slate-950/70 border border-slate-800 text-xs text-slate-300 flex items-start gap-2">
-              <Database className="w-4 h-4 text-indigo-400 shrink-0 mt-0.5" />
-              <div>
-                <span className="font-semibold text-white">Where this key lives: </span>
-                {custodySummary}
-                {!backends.some((b) => ['aws-kms', 'azure-kms', 'azure-hsm'].includes(b.type)) && (
-                  <span className="text-slate-400"> To provision AWS KMS or Azure Key Vault CMKs, add a cloud backend under <strong>Storage Backends</strong> first.</span>
-                )}
-              </div>
+          <div className="px-3.5 py-3 rounded-xl bg-slate-950/70 border border-slate-800 text-xs text-slate-300 flex items-start gap-2.5">
+            <Database className="w-4 h-4 text-indigo-400 shrink-0 mt-0.5" />
+            <div className="leading-relaxed">
+              <span className="font-semibold text-white">Key Custody: </span>
+              {custodySummary}
+              {!backends.some((b) => ['aws-kms', 'azure-kms', 'azure-hsm'].includes(b.type)) && (
+                <span className="text-slate-400"> To provision AWS KMS or Azure Key Vault CMKs, add a cloud backend under <strong>Storage Backends</strong> first.</span>
+              )}
             </div>
-            <div className="md:col-span-3 flex justify-end gap-2">
-              <button type="button" onClick={() => setShowCreate(false)} className="px-4 py-2 rounded-lg bg-slate-800 text-slate-300 text-sm hover:bg-slate-700">Cancel</button>
-              <button type="submit" className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-medium">Generate Key</button>
-            </div>
-          </form>
-        </div>
-      )}
+          </div>
+
+          <div className="flex justify-end gap-2 pt-3 border-t border-slate-800">
+            <button type="button" onClick={() => setShowCreate(false)} className="px-4 py-2 rounded-lg bg-slate-800 text-slate-300 text-xs font-medium hover:bg-slate-700">Cancel</button>
+            <button type="submit" className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium inline-flex items-center gap-1.5">
+              <Sparkles className="w-3.5 h-3.5" /> Generate Key
+            </button>
+          </div>
+        </form>
+      </SlideOverDrawer>
 
       {/* Enterprise Full-Width Paginated Data Table */}
       <div className="bg-slate-900/70 border border-slate-800 rounded-2xl overflow-hidden">
@@ -620,6 +750,10 @@ export const KmsPage: React.FC = () => {
               <tbody className="divide-y divide-slate-800/70 text-sm">
                 {pagedKeys.map((k) => {
                   const st = stateDot(k.state);
+                  const ki = keyIconMeta(k);
+                  const bk = backendBadge(k.backend_type);
+                  const aInfo = algMap[k.algorithm];
+                  const tagCount = k.tags ? Object.keys(k.tags).length : 0;
                   return (
                     <tr
                       key={k.id}
@@ -627,31 +761,81 @@ export const KmsPage: React.FC = () => {
                         setSelected(k);
                         resetPlayground();
                       }}
-                      className={`cursor-pointer transition ${
+                      className={`group cursor-pointer transition ${
                         selected?.id === k.id ? 'bg-indigo-500/10' : 'hover:bg-slate-800/40'
                       }`}
                     >
                       <td className="py-3.5 px-5">
-                        <div className="flex items-center gap-2">
-                          <span className="font-medium text-white">{k.name}</span>
-                          {k.is_pqc && (
-                            <span className="px-1.5 py-0.5 rounded bg-purple-500/15 text-purple-300 border border-purple-500/30 text-[10px] font-semibold flex items-center gap-1">
-                              <Cpu className="w-2.5 h-2.5" /> PQC
-                            </span>
-                          )}
-                          {k.external_ref && (
-                            <span className="px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 text-[10px] font-semibold">
-                              {k.key_mode === 'cloud-byok' ? 'BYOK CMK' : 'CLOUD CMK'}
-                            </span>
-                          )}
+                        <div className="flex items-center gap-3">
+                          <div className={`w-8 h-8 rounded-lg border flex items-center justify-center shrink-0 ${ki.box}`}>
+                            {ki.icon}
+                          </div>
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-semibold text-white truncate">{k.name}</span>
+                              {k.is_pqc && (
+                                <span className="px-1.5 py-0.5 rounded bg-purple-500/15 text-purple-300 border border-purple-500/30 text-[10px] font-semibold inline-flex items-center gap-1">
+                                  <Cpu className="w-2.5 h-2.5" /> PQC
+                                </span>
+                              )}
+                              {k.external_ref && (
+                                <span className="px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 text-[10px] font-semibold inline-flex items-center gap-1">
+                                  <Cloud className="w-2.5 h-2.5" />
+                                  {k.key_mode === 'cloud-byok' ? 'BYOK CMK' : 'CLOUD CMK'}
+                                </span>
+                              )}
+                              {tagCount > 0 && (
+                                <span className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 text-[10px] inline-flex items-center gap-0.5">
+                                  <Tag className="w-2.5 h-2.5" /> {tagCount}
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-1.5 mt-0.5">
+                              <span className="text-[11px] font-mono text-slate-500">{k.id.slice(0, 18)}…</span>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  copyText(k.id, `key ID for ${k.name}`);
+                                }}
+                                title="Copy Key UUID"
+                                className="opacity-0 group-hover:opacity-100 text-slate-500 hover:text-indigo-400 transition p-0.5"
+                              >
+                                <Copy className="w-3 h-3" />
+                              </button>
+                            </div>
+                          </div>
                         </div>
-                        <div className="text-[11px] text-slate-500 mt-0.5">{k.id.slice(0, 18)}…</div>
                       </td>
-                      <td className="py-3.5 px-4 text-slate-300 text-xs font-medium">{k.algorithm}</td>
-                      <td className="py-3.5 px-4 text-slate-400 text-xs">{k.backend_type || 'postgres'}</td>
-                      <td className="py-3.5 px-4 text-slate-300 text-xs">v{k.current_version}</td>
-                      <td className="py-3.5 px-4 text-xs text-slate-400">
-                        {k.rotation_interval_days ? `Every ${k.rotation_interval_days}d` : 'Manual'}
+                      <td className="py-3.5 px-4">
+                        <div className="text-xs font-semibold text-slate-200">{k.algorithm}</div>
+                        <div className="text-[11px] text-slate-500 capitalize">
+                          {aInfo ? aInfo.standard : k.key_type}
+                        </div>
+                      </td>
+                      <td className="py-3.5 px-4">
+                        <span className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg bg-slate-950 border border-slate-800 text-xs text-slate-300">
+                          {bk.icon}
+                          <span>{bk.label}</span>
+                        </span>
+                      </td>
+                      <td className="py-3.5 px-4">
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-800/80 text-slate-300 text-xs font-medium tabular-nums">
+                          <Layers className="w-3 h-3 text-slate-400" />
+                          v{k.current_version}
+                        </span>
+                      </td>
+                      <td className="py-3.5 px-4 text-xs">
+                        {k.rotation_interval_days ? (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/10 text-emerald-300 border border-emerald-500/25 font-medium">
+                            <RotateCw className="w-3 h-3" />
+                            Every {k.rotation_interval_days}d
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 text-slate-500">
+                            <Clock className="w-3 h-3" /> Manual
+                          </span>
+                        )}
                       </td>
                       <td className="py-3.5 px-4">
                         <span className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium border ${st.pill}`}>
@@ -659,7 +843,12 @@ export const KmsPage: React.FC = () => {
                           {k.state}
                         </span>
                       </td>
-                      <td className="py-3.5 px-5 text-right text-xs text-slate-500">{fmtDate(k.created_at)}</td>
+                      <td className="py-3.5 px-5 text-right text-xs text-slate-500">
+                        <div className="inline-flex items-center gap-1.5">
+                          <span className="tabular-nums">{fmtDate(k.created_at)}</span>
+                          <ChevronRight className="w-3.5 h-3.5 text-slate-600 group-hover:text-indigo-400 transition" />
+                        </div>
+                      </td>
                     </tr>
                   );
                 })}
