@@ -1,54 +1,79 @@
-```sh
-./cryptkeeper-cli
-A CLI for managing secrets with CryptKeeper
+# `cryptkeeper-cli`
 
-Usage:
-  cryptkeeper-cli [command]
+First-class CLI for **CryptKeeper** — Post-Quantum & Classical KMS, Offline-Root PKI, Secrets Vault, Transform Engine v2, Encrypted Hash-Chained WAL, and CMDB/CBOM Inventory.
 
-Available Commands:
-  assign-access Assign access to a secret
-  completion    Generate the autocompletion script for the specified shell
-  create        Create a new secret
-  detect        Detect secrets in a specified directory
-  get           Retrieve a secret
-  help          Help about any command
-  import        Import secrets from config files
-  login         Authenticate using AppRole
-  paths         Retrieve Paths
-  rotate        Rotate a secret
-  secrets       Retrieve Secrets for a given path
+## Build
+
+```bash
+go build -o cryptkeeper-cli ./cmd/cli
 ```
 
+## Authentication
 
+Credentials are stored per-profile in `~/.cryptkeeper/credentials.json` (`0600`). Never commit tokens into a working directory config file.
 
-go build -o cryptkeeper-cli
+```bash
+# Interactive sign-in (prompts for URL, username, hidden password)
+./cryptkeeper-cli auth login
 
+# Sign in with URL and username (prompts for hidden password)
+./cryptkeeper-cli auth login --url http://cryptkeeper.local -u admin
 
-Run the CLI commands:
+# Sign in with a machine Service Token (validated against server)
+./cryptkeeper-cli auth login --url http://cryptkeeper.local --token ck_...
 
-**Login**
-```sh
-./cryptkeeper-cli login --role_id=7bf3aeb6-d9c2-410c-b23e-0b8f8e85dc4a --secret_id=a77eb0f8-ed18-45b8-800a-7f7b1cee8a86
-export TOKEN="your_jwt_token"
-export CRYPTKEEPER_TOKEN="your_jwt_token"
+# Sign in with AppRole (automation)
+./cryptkeeper-cli auth login --url https://ck.corp.internal --role-id <id> --secret-id <secret>
+
+# Named profiles (--profile prod / --profile staging)
+./cryptkeeper-cli auth login --profile prod --url https://ck.corp.internal
+
+# Check active session / list profiles / log out
+./cryptkeeper-cli auth status
+./cryptkeeper-cli auth profiles
+./cryptkeeper-cli auth logout
 ```
 
-**Create a Secret**
+For CI/CD pipelines, environment variables override saved profiles:
+`CRYPTKEEPER_URL`, `CRYPTKEEPER_TOKEN`, `CRYPTKEEPER_PROFILE`, `CRYPTKEEPER_CACERT`, `CRYPTKEEPER_INSECURE`.
 
-```sh
-./cryptkeeper-cli create create /kvstore foo bar
-./cryptkeeper-cli create /kvstore foo bar --expires-at "2024-05-28T23:59:59Z"
+## Global Flags
 
-```
+- `--url <url>` — Server URL override
+- `--token <token>` — Bearer JWT or Service Token override
+- `--profile <name>` — Select named profile
+- `-o, --output <table|json>` — Aligned human tables (default) or pure JSON for `jq` piping
+- `--cacert <path>` — PEM CA bundle for server TLS verification
+- `--insecure` — Skip TLS verification (local dev only)
 
-**Rotate a Secret**
-```sh
-./cryptkeeper-cli rotate /path/to/secret "my_new_secret_value"
-```
+## Common Commands
 
+```bash
+# KMS & Post-Quantum Keys
+./cryptkeeper-cli kms list
+./cryptkeeper-cli kms create --name payments-pqc --alg ML-KEM-768
+./cryptkeeper-cli kms encrypt payments-pqc "hello world"
+./cryptkeeper-cli kms rotate payments-pqc
+./cryptkeeper-cli kms backends
 
-**Get a Secret**
-```sh
-./cryptkeeper-cli get /dev /attribute/test 
-./cryptkeeper-cli get /dev /attribute/test --version=1
+# Secrets Vault (alias: kv)
+./cryptkeeper-cli secrets paths
+./cryptkeeper-cli secrets mkns /projects/app
+./cryptkeeper-cli secrets put /projects/app db_pass "s3cr3t"
+./cryptkeeper-cli secrets get /projects/app db_pass --raw
+
+# PKI & Intermediate CAs
+./cryptkeeper-cli pki intermediates list
+./cryptkeeper-cli pki intermediates disable <subca-id>
+./cryptkeeper-cli pki intermediates delete <subca-id>
+./cryptkeeper-cli pki certs list
+./cryptkeeper-cli pki certs issue --subca <id> --cn my-client --profile kmip-client --out-dir ./certs
+
+# Encrypted WAL, Cluster & Inventory
+./cryptkeeper-cli wal status
+./cryptkeeper-cli wal verify
+./cryptkeeper-cli wal export --format ocsf
+./cryptkeeper-cli inventory cbom -o json
+./cryptkeeper-cli cluster status
+./cryptkeeper-cli kmip status
 ```
