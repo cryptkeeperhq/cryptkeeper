@@ -27,3 +27,10 @@ This roadmap tracks the remaining enterprise-hardening, governance, IaC, and dis
 ## Phase 6 — Release Distribution & Supply Chain *(Completed)*
 - [x] **Automated GitHub Releases (`.github/workflows/release.yml`):** Cross-compiled binaries (`cryptkeeper`, `cryptkeeper-cli`, `cryptkeeper-agent` for Linux/macOS/Windows) with SHA-256 checksums, CycloneDX SBOM (`syft`), and keyless `cosign` signatures.
 - [x] **GHCR Multi-Arch Images, OCI Helm Chart & Homebrew Formula:** Publishes signed `linux/amd64` + `linux/arm64` server/UI images, pushes `oci://ghcr.io/cryptkeeperhq/charts/cryptkeeper`, and ships `packaging/homebrew/cryptkeeper-cli.rb`.
+
+## Phase 7 — Application & Infrastructure Integrations *(Completed)*
+- [x] **7.1 Real RFC 8555 ACME v2 (JWS + EAB + PostgreSQL HA):** Full JWS (`ES256`/`ES384`/`RS256`/`EdDSA`) + External Account Binding (EAB) + `POST-as-GET` + `cert-manager` `ClusterIssuer` manifest (`charts/cryptkeeper/examples/cert-manager/`) so stock Kubernetes `cert-manager`, `certbot`, and `lego` enroll directly against CryptKeeper PKI.
+- [x] **7.2 Workload Identity Federation (Zero-Secret Auth):** `POST /api/auth/workload/login` validating Kubernetes Projected ServiceAccount JWTs and GitHub Actions OIDC JWTs via JWKS against admin-managed Trust Rules (`/api/access/workload-rules`) to mint short-lived scoped tokens without static `ck_...` secrets.
+- [x] **7.3 Bulk Secrets Ingestion & Developer Ergonomics:** `GET /api/secrets/bundle` (enabling ESO `dataFrom.extract`), `cryptkeeper-cli run --path ... -- <cmd>` in-memory env injection, and hardened `cryptkeeper-agent` (`--insecure=false` default, `--workload-rule` K8s SA JWT auth).
+- [x] **7.4 OpenAPI 3.1 Spec & Go Client SDK:** Serves `/api/openapi.json` and ships `pkg/client` Go SDK with built-in KMS envelope encryption (cached DEKs), Workload Identity login, Secrets Vault bulk fetch, and Dynamic DB credentials.
+- [x] **7.5 Dynamic Short-Lived Database Credentials:** Lease-tracked ephemeral PostgreSQL role minting (`POST /api/db/roles/{name}/creds`) with automatic `VALID UNTIL` expiration and leader-driven revocation reaper.

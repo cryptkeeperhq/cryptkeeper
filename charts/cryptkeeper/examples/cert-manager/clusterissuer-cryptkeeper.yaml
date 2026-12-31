@@ -1,0 +1,50 @@
+# Kubernetes cert-manager ClusterIssuer for CryptKeeper RFC 8555 ACME v2 (EAB)
+#
+# Step 1: Mint an EAB credential in CryptKeeper:
+#   curl -sS -X POST https://cryptkeeper.cryptkeeper.svc:8000/api/pki/v2/acme/eab \
+#     -H "Authorization: Bearer $CK_ADMIN_TOKEN" \
+#     -H "Content-Type: application/json" \
+#     -d '{"name":"k8s-cert-manager","pqc_hybrid":true,"max_ttl_days":90}'
+#
+# Step 2: Store the returned hmac_key in cert-manager's namespace:
+#   kubectl create secret generic cryptkeeper-acme-eab \
+#     --from-literal=hmac-key="<returned-base64url-hmac-key>" \
+#     -n cert-manager
+#
+# Step 3: Replace <returned-eab-kid> below and apply:
+#   kubectl apply -f clusterissuer-cryptkeeper.yaml
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: cryptkeeper-acme
+spec:
+  acme:
+    server: https://cryptkeeper.cryptkeeper.svc.cluster.local:8000/api/acme/directory
+    email: platform-security@corp.internal
+    externalAccountBinding:
+      keyID: "<returned-eab-kid>"
+      keySecretRef:
+        name: cryptkeeper-acme-eab
+        key: hmac-key
+    privateKeySecretRef:
+      name: cryptkeeper-acme-account-key
+    solvers:
+      - http01:
+          ingress:
+            class: traefik
+---
+# Example Certificate issued automatically by CryptKeeper PKI (supports PQC Hybrid when enabled on EAB key)
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: payments-api-tls
+  namespace: default
+spec:
+  secretName: payments-api-tls
+  duration: 720h
+  renewBefore: 240h
+  dnsNames:
+    - payments-api.default.svc.cluster.local
+  issuerRef:
+    name: cryptkeeper-acme
+    kind: ClusterIssuer

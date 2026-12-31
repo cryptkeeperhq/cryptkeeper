@@ -169,6 +169,8 @@ func (c *agentClient) enrollACMECert(domains []string, pqcHybrid bool, certsDir 
 func main() {
 	addr := flag.String("addr", envOr("CK_ADDR", "https://localhost:8000"), "CryptKeeper server URL")
 	token := flag.String("token", envOr("CK_TOKEN", ""), "CryptKeeper Machine API Token (ck_tok_...)")
+	workloadRule := flag.String("workload-rule", envOr("CK_WORKLOAD_RULE", ""), "Workload Identity trust rule name (uses K8s SA JWT when --token is empty)")
+	workloadJWTFile := flag.String("workload-jwt-file", envOr("CK_WORKLOAD_JWT_FILE", "/var/run/secrets/kubernetes.io/serviceaccount/token"), "Path to projected ServiceAccount / OIDC JWT")
 	namespacesRaw := flag.String("namespaces", envOr("CK_NAMESPACES", ""), "Comma-separated secret namespaces to sync")
 	secretsDir := flag.String("secrets-dir", envOr("CK_SECRETS_DIR", "/var/run/cryptkeeper/secrets"), "Output directory for synced secrets")
 	acmeDomainsRaw := flag.String("acme-domains", envOr("CK_ACME_DOMAINS", ""), "Comma-separated DNS names for ACME v2 TLS cert enrollment")
@@ -176,7 +178,7 @@ func main() {
 	certsDir := flag.String("certs-dir", envOr("CK_CERTS_DIR", "/var/run/cryptkeeper/certs"), "Output directory for enrolled TLS certs")
 	interval := flag.Duration("interval", 30*time.Second, "Sync interval in sidecar mode")
 	once := flag.Bool("once", envOr("CK_ONCE", "false") == "true", "Run once and exit (Kubernetes initContainer mode)")
-	insecure := flag.Bool("insecure", envOr("CK_INSECURE_TLS", "true") == "true", "Skip TLS verification for self-signed dev certs")
+	insecure := flag.Bool("insecure", envOr("CK_INSECURE_TLS", "false") == "true", "Skip TLS verification (local dev only)")
 	flag.Parse()
 
 	client := &agentClient{
@@ -188,6 +190,28 @@ func main() {
 				TLSClientConfig: &tls.Config{InsecureSkipVerify: *insecure},
 			},
 		},
+	}
+
+	// Zero-secret Kubernetes Workload Identity exchange when --workload-rule is configured
+	refreshWorkloadToken := func() error {
+		if *token != "" || *workloadRule == "" {
+			return nil
+		}
+		jwtBytes, err := os.ReadFile(*workloadJWTFile)
+		if err != nil {
+			return fmt.Errorf("read workload jwt %s: %w", *workloadJWTFile, err)
+		}
+		var resp struct {
+			Token string `json:"token"`
+		}
+		if err := client.doJSON("POST", "/api/auth/workload/login", map[string]string{
+			"rule": *workloadRule,
+			"jwt":  strings.TrimSpace(string(jwtBytes)),
+		}, &resp); err != nil {
+			return fmt.Errorf("workload identity exchange: %w", err)
+		}
+		client.token = resp.Token
+		return nil
 	}
 
 	var namespaces []string
@@ -205,6 +229,9 @@ func main() {
 
 	certEnrolled := false
 	runCycle := func() error {
+		if err := refreshWorkloadToken(); err != nil {
+			return err
+		}
 		if len(namespaces) > 0 {
 			if err := client.syncNamespaces(namespaces, *secretsDir); err != nil {
 				return err

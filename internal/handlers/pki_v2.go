@@ -1,6 +1,8 @@
 package handlers
 
 import (
+	"encoding/json"
+	"io"
 	"net/http"
 	"strings"
 
@@ -228,15 +230,46 @@ func (h *Handler) VerifyPQCCertificate(w http.ResponseWriter, r *http.Request) {
 }
 
 // ============================================================================
-// Built-in RFC 8555 ACME v2 Auto-Enrollment Endpoints
+// Built-in RFC 8555 ACME v2 Auto-Enrollment Endpoints (JWS + EAB + Bearer)
 // ============================================================================
 
-func (h *Handler) ACMEDirectory(w http.ResponseWriter, r *http.Request) {
+func acmeBaseURL(r *http.Request) string {
 	scheme := "https"
 	if r.TLS == nil {
-		scheme = "http"
+		if proto := r.Header.Get("X-Forwarded-Proto"); proto != "" {
+			scheme = proto
+		} else {
+			scheme = "http"
+		}
 	}
-	base := scheme + "://" + r.Host + "/api/acme"
+	return scheme + "://" + r.Host + "/api/acme"
+}
+
+func isACMEJWSRequest(r *http.Request) bool {
+	ct := strings.ToLower(r.Header.Get("Content-Type"))
+	return strings.Contains(ct, "application/jose+json")
+}
+
+func (h *Handler) requireACMEBearerIssue(w http.ResponseWriter, r *http.Request) bool {
+	tok := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if tok == "" || tok == r.Header.Get("Authorization") {
+		http.Error(w, "ACME requires RFC 8555 JWS (application/jose+json) or Bearer authorization", http.StatusUnauthorized)
+		return false
+	}
+	actor, ok := h.resolveActorFromToken(tok)
+	if !ok {
+		http.Error(w, "Invalid or expired Bearer token", http.StatusUnauthorized)
+		return false
+	}
+	if !h.hasResourcePermission(actor, "pki", "issue", "*") {
+		http.Error(w, "Access denied: pki:issue permission required", http.StatusForbidden)
+		return false
+	}
+	return true
+}
+
+func (h *Handler) ACMEDirectory(w http.ResponseWriter, r *http.Request) {
+	base := acmeBaseURL(r)
 	respondWithJSON(w, map[string]interface{}{
 		"newNonce":   base + "/new-nonce",
 		"newAccount": base + "/new-account",
@@ -255,15 +288,46 @@ func (h *Handler) ACMENewNonce(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) ACMENewAccount(w http.ResponseWriter, r *http.Request) {
+	base := acmeBaseURL(r)
+	if isACMEJWSRequest(r) {
+		raw, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		hdr, payload, _, err := h.ACME.VerifyJWS(raw, false)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusUnauthorized)
+			return
+		}
+		acct, err := h.ACME.RegisterAccountJWS(hdr, payload)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Replay-Nonce", h.ACME.NewNonce())
+		w.Header().Set("Location", base+"/account/"+acct.ID)
+		w.WriteHeader(http.StatusCreated)
+		respondWithJSON(w, map[string]interface{}{
+			"status": "valid",
+			"orders": base + "/account/" + acct.ID + "/orders",
+		})
+		return
+	}
+
+	if !h.requireACMEBearerIssue(w, r) {
+		return
+	}
 	w.Header().Set("Replay-Nonce", h.ACME.NewNonce())
 	w.WriteHeader(http.StatusCreated)
 	respondWithJSON(w, map[string]interface{}{
 		"status": "valid",
-		"orders": "/acme/orders",
+		"orders": base + "/orders",
 	})
 }
 
 func (h *Handler) ACMENewOrder(w http.ResponseWriter, r *http.Request) {
+	base := acmeBaseURL(r)
 	var body struct {
 		Domains     []string `json:"domains"`
 		Identifiers []struct {
@@ -271,56 +335,275 @@ func (h *Handler) ACMENewOrder(w http.ResponseWriter, r *http.Request) {
 			Value string `json:"value"`
 		} `json:"identifiers"`
 	}
-	if err := decodeJSONBody(w, r, &body); err != nil {
-		return
+	accountID := ""
+	jwsMode := isACMEJWSRequest(r)
+	if jwsMode {
+		raw, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		_, payload, acct, err := h.ACME.VerifyJWS(raw, true)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusUnauthorized)
+			return
+		}
+		accountID = acct.ID
+		if err := json.Unmarshal(payload, &body); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+	} else {
+		if !h.requireACMEBearerIssue(w, r) {
+			return
+		}
+		if err := decodeJSONBody(w, r, &body); err != nil {
+			return
+		}
 	}
+
 	domains := body.Domains
 	for _, id := range body.Identifiers {
 		if id.Value != "" {
 			domains = append(domains, id.Value)
 		}
 	}
-	order, err := h.ACME.CreateOrder(domains)
+	order, err := h.ACME.CreateOrderForAccount(accountID, domains)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+
 	w.Header().Set("Replay-Nonce", h.ACME.NewNonce())
+	w.Header().Set("Location", base+"/order/"+order.ID)
 	w.WriteHeader(http.StatusCreated)
+	if jwsMode {
+		rfcIDs := make([]map[string]string, 0, len(order.Identifiers))
+		for _, d := range order.Identifiers {
+			rfcIDs = append(rfcIDs, map[string]string{"type": "dns", "value": d})
+		}
+		respondWithJSON(w, map[string]interface{}{
+			"status":         order.Status,
+			"expires":        order.ExpiresAt.Format("2006-01-02T15:04:05Z"),
+			"identifiers":    rfcIDs,
+			"authorizations": []string{base + "/authz/" + order.ID},
+			"finalize":       base + "/finalize/" + order.ID,
+		})
+		return
+	}
 	respondWithJSON(w, map[string]interface{}{
 		"order":    order,
 		"finalize": "/acme/finalize/" + order.ID,
 	})
 }
 
+func (h *Handler) ACMEGetOrder(w http.ResponseWriter, r *http.Request) {
+	base := acmeBaseURL(r)
+	orderID := mux.Vars(r)["id"]
+	if isACMEJWSRequest(r) {
+		raw, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+		if _, _, _, err := h.ACME.VerifyJWS(raw, true); err != nil {
+			http.Error(w, err.Error(), http.StatusUnauthorized)
+			return
+		}
+	} else if !h.requireACMEBearerIssue(w, r) {
+		return
+	}
+	order, ok := h.ACME.GetOrder(orderID)
+	if !ok {
+		http.Error(w, "acme: order not found", http.StatusNotFound)
+		return
+	}
+	rfcIDs := make([]map[string]string, 0, len(order.Identifiers))
+	for _, d := range order.Identifiers {
+		rfcIDs = append(rfcIDs, map[string]string{"type": "dns", "value": d})
+	}
+	resp := map[string]interface{}{
+		"status":         order.Status,
+		"expires":        order.ExpiresAt.Format("2006-01-02T15:04:05Z"),
+		"identifiers":    rfcIDs,
+		"authorizations": []string{base + "/authz/" + order.ID},
+		"finalize":       base + "/finalize/" + order.ID,
+	}
+	if order.Status == "valid" && order.CertificatePEM != "" {
+		resp["certificate"] = base + "/cert/" + order.ID
+	}
+	w.Header().Set("Replay-Nonce", h.ACME.NewNonce())
+	respondWithJSON(w, resp)
+}
+
+func (h *Handler) ACMEGetAuthz(w http.ResponseWriter, r *http.Request) {
+	orderID := mux.Vars(r)["id"]
+	if isACMEJWSRequest(r) {
+		raw, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+		if _, _, _, err := h.ACME.VerifyJWS(raw, true); err != nil {
+			http.Error(w, err.Error(), http.StatusUnauthorized)
+			return
+		}
+	} else if !h.requireACMEBearerIssue(w, r) {
+		return
+	}
+	order, ok := h.ACME.GetOrder(orderID)
+	if !ok {
+		http.Error(w, "acme: authorization not found", http.StatusNotFound)
+		return
+	}
+	cn := ""
+	if len(order.Identifiers) > 0 {
+		cn = order.Identifiers[0]
+	}
+	w.Header().Set("Replay-Nonce", h.ACME.NewNonce())
+	respondWithJSON(w, map[string]interface{}{
+		"identifier": map[string]string{"type": "dns", "value": cn},
+		"status":     "valid",
+		"expires":    order.ExpiresAt.Format("2006-01-02T15:04:05Z"),
+		"challenges": []map[string]interface{}{},
+	})
+}
+
 func (h *Handler) ACMEFinalizeOrder(w http.ResponseWriter, r *http.Request) {
+	base := acmeBaseURL(r)
 	orderID := mux.Vars(r)["id"]
 	var body struct {
+		CSR            string `json:"csr"`
 		CSRPEM         string `json:"csr_pem"`
 		IntermediateID string `json:"intermediate_id"`
 		PQCHybrid      bool   `json:"pqc_hybrid"`
 	}
-	if r.ContentLength > 0 {
-		if err := decodeJSONBody(w, r, &body); err != nil {
+	jwsMode := isACMEJWSRequest(r)
+	ttlDays := 90
+	if jwsMode {
+		raw, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		_, payload, acct, err := h.ACME.VerifyJWS(raw, true)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusUnauthorized)
+			return
+		}
+		if err := json.Unmarshal(payload, &body); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		subID, pqc, eabTTL := h.ACME.EABDefaultsForAccount(acct)
+		if body.IntermediateID == "" {
+			body.IntermediateID = subID
+		}
+		if !body.PQCHybrid {
+			body.PQCHybrid = pqc
+		}
+		ttlDays = eabTTL
+	} else {
+		if !h.requireACMEBearerIssue(w, r) {
+			return
+		}
+		if r.ContentLength > 0 {
+			if err := decodeJSONBody(w, r, &body); err != nil {
+				return
+			}
+		}
+	}
+
+	csrPEM := body.CSRPEM
+	if csrPEM == "" && body.CSR != "" {
+		var err error
+		csrPEM, err = pki.DecodeBase64URLDERCSR(body.CSR)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 	}
-	if err := h.Policies.ValidateCertIssuance(90, nil); err != nil {
+
+	if err := h.Policies.ValidateCertIssuance(ttlDays, nil); err != nil {
 		http.Error(w, err.Error(), http.StatusForbidden)
 		return
 	}
-	order, bundle, err := h.ACME.FinalizeOrder(orderID, body.CSRPEM, body.IntermediateID, body.PQCHybrid)
+	order, bundle, err := h.ACME.FinalizeOrderWithTTL(orderID, csrPEM, body.IntermediateID, body.PQCHybrid, ttlDays)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	w.Header().Set("Replay-Nonce", h.ACME.NewNonce())
+	if jwsMode {
+		rfcIDs := make([]map[string]string, 0, len(order.Identifiers))
+		for _, d := range order.Identifiers {
+			rfcIDs = append(rfcIDs, map[string]string{"type": "dns", "value": d})
+		}
+		respondWithJSON(w, map[string]interface{}{
+			"status":         order.Status,
+			"expires":        order.ExpiresAt.Format("2006-01-02T15:04:05Z"),
+			"identifiers":    rfcIDs,
+			"authorizations": []string{base + "/authz/" + order.ID},
+			"finalize":       base + "/finalize/" + order.ID,
+			"certificate":    base + "/cert/" + order.ID,
+		})
+		return
+	}
 	respondWithJSON(w, map[string]interface{}{
 		"order":  order,
 		"bundle": bundle,
 	})
 }
 
+func (h *Handler) ACMEGetCert(w http.ResponseWriter, r *http.Request) {
+	orderID := mux.Vars(r)["id"]
+	if isACMEJWSRequest(r) {
+		raw, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+		if _, _, _, err := h.ACME.VerifyJWS(raw, true); err != nil {
+			http.Error(w, err.Error(), http.StatusUnauthorized)
+			return
+		}
+	} else if !h.requireACMEBearerIssue(w, r) {
+		return
+	}
+	order, ok := h.ACME.GetOrder(orderID)
+	if !ok || order.CertificatePEM == "" {
+		http.Error(w, "acme: certificate not ready", http.StatusNotFound)
+		return
+	}
+	w.Header().Set("Replay-Nonce", h.ACME.NewNonce())
+	w.Header().Set("Content-Type", "application/pem-certificate-chain")
+	_, _ = w.Write([]byte(order.CertificatePEM))
+}
+
 func (h *Handler) ACMEListOrders(w http.ResponseWriter, r *http.Request) {
 	respondWithJSON(w, h.ACME.ListOrders())
+}
+
+func (h *Handler) ACMEListEABKeys(w http.ResponseWriter, r *http.Request) {
+	respondWithJSON(w, h.ACME.ListEABKeys())
+}
+
+func (h *Handler) ACMECreateEABKey(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Name           string `json:"name"`
+		IntermediateID string `json:"intermediate_id"`
+		PQCHybrid      bool   `json:"pqc_hybrid"`
+		MaxTTLDays     int    `json:"max_ttl_days"`
+	}
+	if err := decodeJSONBody(w, r, &body); err != nil {
+		return
+	}
+	key, err := h.ACME.CreateEABKey(body.Name, body.IntermediateID, body.PQCHybrid, body.MaxTTLDays, actorFromRequest(r))
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	_ = h.recordWAL("ACME_EAB_CREATE", "acme/eab/"+key.KID, actorFromRequest(r), map[string]interface{}{
+		"name": key.Name, "pqc_hybrid": key.PQCHybrid, "max_ttl_days": key.MaxTTLDays,
+	})
+	w.WriteHeader(http.StatusCreated)
+	respondWithJSON(w, key)
+}
+
+func (h *Handler) ACMERevokeEABKey(w http.ResponseWriter, r *http.Request) {
+	kid := mux.Vars(r)["kid"]
+	if err := h.ACME.RevokeEABKey(kid); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	_ = h.recordWAL("ACME_EAB_REVOKE", "acme/eab/"+kid, actorFromRequest(r), nil)
+	w.WriteHeader(http.StatusNoContent)
 }

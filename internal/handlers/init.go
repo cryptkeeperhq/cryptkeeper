@@ -135,6 +135,7 @@ func Init(config *config.Config) *Handler {
 		log.Fatalf("Failed to initialize PKI service: %v", err)
 	}
 	acmeEngine := pki.NewACMEEngine(pkiSvc)
+	acmeEngine.AttachDB(db)
 
 	// Initialize Transform Engine (FPE, Masking, Tokenization built on KMS keys)
 	transformSvc := transform.NewService(&transform.PostgresStore{DB: db}, kmsSvc, walLog)
@@ -170,6 +171,8 @@ func Init(config *config.Config) *Handler {
 
 	// Enforce case-insensitive unique usernames at the DB level
 	_, _ = db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_lower ON users (LOWER(username))`)
+	initWorkloadTrustTable(db)
+	initDynamicDBTables(db)
 
 	// Initialize KMIP dynamic TLS certificate manager (hot-swaps on Sub-CA activation/changes)
 	kmipCertMgr := newKMIPCertManager(config, pkiSvc)
@@ -223,6 +226,9 @@ func Init(config *config.Config) *Handler {
 			config.Logger.Info("CryptKeeper started in sealed mode; awaiting Shamir/Auto-Unseal")
 		}
 	}
+
+	// Start leader-only dynamic DB credential lease reaper
+	h.StartDynamicDBLeaseReaper(coord.IsLeader)
 
 	// Reload or remove custom KMS backends, features, PKI certs, and seal state when another node broadcasts a change
 	coord.Subscribe(func(ev cluster.Event) {
@@ -357,14 +363,24 @@ func (h *Handler) NewHandler() *mux.Router {
 
 	router := r.PathPrefix("/api").Subrouter()
 
-	// Built-in RFC 8555 ACME v2 Discovery (public); order/finalize require auth + pki:issue below
+	// Built-in RFC 8555 ACME v2 (JWS+EAB for cert-manager/certbot/lego, or Bearer token for cryptkeeper-agent)
 	acmePublic := router.PathPrefix("/acme").Subrouter()
 	acmePublic.Handle("/directory", h.RequireFeature("acme", http.HandlerFunc(h.ACMEDirectory))).Methods("GET")
 	acmePublic.Handle("/new-nonce", h.RequireFeature("acme", http.HandlerFunc(h.ACMENewNonce))).Methods("HEAD", "GET")
+	acmeEnrol := router.PathPrefix("/acme").Subrouter()
+	acmeEnrol.Use(func(next http.Handler) http.Handler { return h.RequireFeature("acme", h.RequireUnsealed(next)) })
+	acmeEnrol.Handle("/new-account", http.HandlerFunc(h.ACMENewAccount)).Methods("POST")
+	acmeEnrol.Handle("/new-order", http.HandlerFunc(h.ACMENewOrder)).Methods("POST")
+	acmeEnrol.Handle("/order/{id}", http.HandlerFunc(h.ACMEGetOrder)).Methods("POST", "GET")
+	acmeEnrol.Handle("/authz/{id}", http.HandlerFunc(h.ACMEGetAuthz)).Methods("POST", "GET")
+	acmeEnrol.Handle("/finalize/{id}", http.HandlerFunc(h.ACMEFinalizeOrder)).Methods("POST")
+	acmeEnrol.Handle("/cert/{id}", http.HandlerFunc(h.ACMEGetCert)).Methods("POST", "GET")
 
 	// Unauthenticated Routers
+	router.HandleFunc("/openapi.json", h.OpenAPISpec).Methods("GET")
 	router.HandleFunc("/register", h.RegisterUser).Methods("POST")
 	router.HandleFunc("/auth/user", h.AuthenticateUser).Methods("POST")
+	router.HandleFunc("/auth/workload/login", h.WorkloadLogin).Methods("POST")
 	router.HandleFunc("/auth/oidc/providers", h.ListPublicOIDCProviders).Methods("GET")
 	router.HandleFunc("/auth/oidc/{id}/login", h.StartOIDCLogin).Methods("GET")
 	router.HandleFunc("/auth/oidc/{id}/callback", h.OIDCCallback).Methods("GET")
@@ -374,13 +390,6 @@ func (h *Handler) NewHandler() *mux.Router {
 	// Authenticated Routers
 	authRouter := router.PathPrefix("").Subrouter()
 	authRouter.Use(h.Authenticate)
-
-	// ACME v2 Authenticated Enrollment (prevents unauthenticated cert minting)
-	acmeAuth := authRouter.PathPrefix("/acme").Subrouter()
-	acmeAuth.Use(func(next http.Handler) http.Handler { return h.RequireFeature("acme", h.RequireUnsealed(next)) })
-	acmeAuth.Handle("/new-account", h.RequirePermission("pki", "issue", http.HandlerFunc(h.ACMENewAccount))).Methods("POST")
-	acmeAuth.Handle("/new-order", h.RequirePermission("pki", "issue", http.HandlerFunc(h.ACMENewOrder))).Methods("POST")
-	acmeAuth.Handle("/finalize/{id}", h.RequirePermission("pki", "issue", http.HandlerFunc(h.ACMEFinalizeOrder))).Methods("POST")
 
 	// Transit Engine Router (authenticated + unsealed + kms RBAC)
 	transitRouter := authRouter.PathPrefix("/transit").Subrouter()
@@ -489,6 +498,9 @@ func (h *Handler) NewHandler() *mux.Router {
 	accessRouter.Handle("/oidc/providers", h.RequirePermission("audit", "read", http.HandlerFunc(h.ListOIDCProviders))).Methods("GET")
 	accessRouter.Handle("/oidc/providers", h.RequirePermission("system", "admin", http.HandlerFunc(h.CreateOIDCProvider))).Methods("POST")
 	accessRouter.Handle("/oidc/providers/{id}", h.RequirePermission("system", "admin", http.HandlerFunc(h.DeleteOIDCProvider))).Methods("DELETE")
+	accessRouter.Handle("/workload-rules", h.RequirePermission("audit", "read", http.HandlerFunc(h.ListWorkloadRules))).Methods("GET")
+	accessRouter.Handle("/workload-rules", h.RequirePermission("system", "admin", http.HandlerFunc(h.CreateWorkloadRule))).Methods("POST")
+	accessRouter.Handle("/workload-rules/{id}", h.RequirePermission("system", "admin", http.HandlerFunc(h.DeleteWorkloadRule))).Methods("DELETE")
 
 	// Multi-Tenant Management
 	tenantsRouter := authRouter.PathPrefix("/tenants").Subrouter()
@@ -562,6 +574,7 @@ func (h *Handler) NewHandler() *mux.Router {
 	secretsRouter.Handle("", h.CheckPermission(AccessLevelList, http.HandlerFunc(h.GetSecrets))).Methods("GET")
 	secretsRouter.Handle("/secret/{id}", http.HandlerFunc(h.GetSecret)).Methods("GET")
 	secretsRouter.Handle("/version", h.CheckPermission(AccessLevelRead, http.HandlerFunc(h.GetSecretVersion))).Methods("GET")
+	secretsRouter.Handle("/bundle", h.CheckPermission(AccessLevelRead, http.HandlerFunc(h.GetSecretsBundle))).Methods("GET")
 	secretsRouter.Handle("/history", h.CheckPermission(AccessLevelList, http.HandlerFunc(h.GetSecretHistory))).Methods("GET")
 	secretsRouter.Handle("/lineage", h.CheckPermission(AccessLevelList, http.HandlerFunc(h.GetSecretLineage))).Methods("GET")
 
@@ -589,6 +602,19 @@ func (h *Handler) NewHandler() *mux.Router {
 	pkiV2Router.Handle("/certificates/{id}/revoke", h.RequirePermission("pki", "revoke", http.HandlerFunc(h.RevokePKICertificate))).Methods("POST")
 	pkiV2Router.Handle("/certificates/{id}/verify-pqc", h.RequirePermission("pki", "read", http.HandlerFunc(h.VerifyPQCCertificate))).Methods("POST")
 	pkiV2Router.Handle("/acme/orders", h.RequirePermission("pki", "list", http.HandlerFunc(h.ACMEListOrders))).Methods("GET")
+	pkiV2Router.Handle("/acme/eab", h.RequirePermission("pki", "admin", http.HandlerFunc(h.ACMEListEABKeys))).Methods("GET")
+	pkiV2Router.Handle("/acme/eab", h.RequirePermission("pki", "admin", http.HandlerFunc(h.ACMECreateEABKey))).Methods("POST")
+	pkiV2Router.Handle("/acme/eab/{kid}", h.RequirePermission("pki", "admin", http.HandlerFunc(h.ACMERevokeEABKey))).Methods("DELETE")
+
+	// Dynamic Short-Lived Database Credentials (ephemeral Postgres roles + lease reaper)
+	dbCredsRouter := authRouter.PathPrefix("/db").Subrouter()
+	dbCredsRouter.Use(h.RequireUnsealed)
+	dbCredsRouter.Handle("/roles", h.RequirePermission("secret", "list", http.HandlerFunc(h.ListDynamicDBRoles))).Methods("GET")
+	dbCredsRouter.Handle("/roles", h.RequirePermission("system", "admin", http.HandlerFunc(h.CreateDynamicDBRole))).Methods("POST")
+	dbCredsRouter.Handle("/roles/{name}", h.RequirePermission("system", "admin", http.HandlerFunc(h.DeleteDynamicDBRole))).Methods("DELETE")
+	dbCredsRouter.Handle("/roles/{name}/creds", h.RequirePermission("secret", "read", http.HandlerFunc(h.MintDynamicDBCreds))).Methods("POST")
+	dbCredsRouter.Handle("/leases", h.RequirePermission("audit", "read", http.HandlerFunc(h.ListDynamicDBLeases))).Methods("GET")
+	dbCredsRouter.Handle("/leases/{id}", h.RequirePermission("system", "admin", http.HandlerFunc(h.RevokeDynamicDBLease))).Methods("DELETE")
 
 	return r
 }

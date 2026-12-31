@@ -6,6 +6,7 @@ import (
 	"log"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/cryptkeeperhq/cryptkeeper/internal/db"
@@ -434,13 +435,59 @@ func (h *Handler) getSecretValue(secret *models.Secret) (string, error) {
 	if err != nil {
 		return "", err
 	}
-
-	// if pathDetails.EngineType == "pki" {
-	// 	fmt.Println("plaintextValue", string(plaintextValue))
-	// 	decodedValue, _ := base64.StdEncoding.DecodeString(plaintextValue)
-	// 	return string(decodedValue), nil
-	// }
 	return plaintextValue, nil
+}
+
+// GetSecretsBundle returns all latest-version secrets in a namespace as a flat key->value JSON map.
+// Ideal for External Secrets Operator dataFrom.extract, cryptkeeper-cli run, and initContainer ingestion.
+func (h *Handler) GetSecretsBundle(w http.ResponseWriter, r *http.Request) {
+	nsPath := strings.TrimSpace(r.URL.Query().Get("path"))
+	if nsPath == "" {
+		http.Error(w, "path query parameter is required", http.StatusBadRequest)
+		return
+	}
+	var pathDetails models.Path
+	if err := h.DB.Model(&pathDetails).Where("path = ?", nsPath).First(); err != nil {
+		http.Error(w, "namespace not found", http.StatusNotFound)
+		return
+	}
+	pathKeyHandle, err := h.CryptoOps.DecryptPathKey(pathDetails.KeyData)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	var rows []models.Secret
+	if err := h.DB.Model(&rows).
+		Where("path_id = ?", pathDetails.ID).
+		Order("key ASC", "version DESC").
+		Select(); err != nil && err != pg.ErrNoRows {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	now := time.Now().UTC()
+	seen := make(map[string]bool)
+	bundle := make(map[string]string)
+	for _, s := range rows {
+		if seen[s.Key] {
+			continue
+		}
+		seen[s.Key] = true
+		if s.ExpiresAt != nil && now.After(*s.ExpiresAt) {
+			continue
+		}
+		val, decErr := h.CryptoOps.DecryptSecretValue(s.EncryptedDEK, s.EncryptedValue, pathKeyHandle)
+		if decErr != nil {
+			continue
+		}
+		bundle[s.Key] = val
+	}
+
+	_ = h.recordWAL("SECRETS_BUNDLE_READ", "secrets"+nsPath, actorFromRequest(r), map[string]interface{}{
+		"count": len(bundle),
+	})
+	respondWithJSON(w, bundle)
 }
 
 func (h *Handler) RotateSecret(w http.ResponseWriter, r *http.Request) {

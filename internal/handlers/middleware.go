@@ -74,7 +74,7 @@ func (h *Handler) Authenticate(next http.Handler) http.Handler {
 			}
 
 			switch claims.AuthType {
-			case "user":
+			case "user", "workload":
 				identity = utils.UserIdentity{
 					UserID:   claims.UserID,
 					Username: claims.Username,
@@ -111,6 +111,40 @@ func (h *Handler) Authenticate(next http.Handler) http.Handler {
 
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
+}
+
+// resolveActorFromToken validates a Bearer JWT or ck_tok_ Service Token and returns the RBAC actor string.
+func (h *Handler) resolveActorFromToken(tokenStr string) (string, bool) {
+	tokenStr = strings.TrimSpace(tokenStr)
+	if tokenStr == "" {
+		return "", false
+	}
+	if strings.HasPrefix(tokenStr, "ck_tok_") {
+		if h.DB == nil {
+			return "", false
+		}
+		var svcTok models.ServiceToken
+		if err := h.DB.Model(&svcTok).
+			Where("token_hash = ? AND revoked = false", hashServiceToken(tokenStr)).
+			First(); err != nil {
+			return "", false
+		}
+		if svcTok.ExpiresAt != nil && time.Now().UTC().After(*svcTok.ExpiresAt) {
+			return "", false
+		}
+		return "token:" + svcTok.ID, true
+	}
+	claims := &models.Claims{}
+	token, err := jwt.ParseWithClaims(tokenStr, claims, func(token *jwt.Token) (interface{}, error) {
+		if _, ok := token.Method.(*jwt.SigningMethodHMAC); !ok {
+			return nil, fmt.Errorf("unexpected signing method: %v", token.Header["alg"])
+		}
+		return h.JWTKey, nil
+	})
+	if err != nil || !token.Valid || claims.Username == "" {
+		return "", false
+	}
+	return claims.Username, true
 }
 
 // CheckPermission enforces unified Resource-Scoped RBAC on Secrets & Namespaces.

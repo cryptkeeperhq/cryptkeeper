@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/cloudflare/circl/sign/mldsa/mldsa65"
+	"github.com/go-pg/pg/v10"
 	"github.com/google/uuid"
 )
 
@@ -103,6 +104,7 @@ func (s *Service) VerifyPQCHybridCertificate(certID string) (bool, string, error
 
 type ACMEOrder struct {
 	ID             string    `json:"id"`
+	AccountID      string    `json:"account_id,omitempty"`
 	Status         string    `json:"status"` // ready, valid
 	Identifiers    []string  `json:"identifiers"`
 	CertificatePEM string    `json:"certificate_pem,omitempty"`
@@ -112,17 +114,22 @@ type ACMEOrder struct {
 }
 
 type ACMEEngine struct {
-	pki    *Service
-	mu     sync.RWMutex
-	nonces map[string]time.Time
-	orders map[string]*ACMEOrder
+	pki      *Service
+	db       *pg.DB
+	mu       sync.RWMutex
+	nonces   map[string]time.Time
+	orders   map[string]*ACMEOrder
+	accounts map[string]*ACMEAccount
+	eabKeys  map[string]*ACMEEABKey
 }
 
 func NewACMEEngine(pkiSvc *Service) *ACMEEngine {
 	return &ACMEEngine{
-		pki:    pkiSvc,
-		nonces: make(map[string]time.Time),
-		orders: make(map[string]*ACMEOrder),
+		pki:      pkiSvc,
+		nonces:   make(map[string]time.Time),
+		orders:   make(map[string]*ACMEOrder),
+		accounts: make(map[string]*ACMEAccount),
+		eabKeys:  make(map[string]*ACMEEABKey),
 	}
 }
 
@@ -137,11 +144,16 @@ func (a *ACMEEngine) NewNonce() string {
 }
 
 func (a *ACMEEngine) CreateOrder(domains []string) (*ACMEOrder, error) {
+	return a.CreateOrderForAccount("", domains)
+}
+
+func (a *ACMEEngine) CreateOrderForAccount(accountID string, domains []string) (*ACMEOrder, error) {
 	if len(domains) == 0 {
 		return nil, errors.New("acme: at least one DNS identifier is required")
 	}
 	order := &ACMEOrder{
 		ID:          uuid.New().String(),
+		AccountID:   accountID,
 		Status:      "ready",
 		Identifiers: domains,
 		ExpiresAt:   time.Now().UTC().Add(24 * time.Hour),
@@ -150,15 +162,21 @@ func (a *ACMEEngine) CreateOrder(domains []string) (*ACMEOrder, error) {
 	a.mu.Lock()
 	a.orders[order.ID] = order
 	a.mu.Unlock()
+	a.persistOrder(order)
 	return order, nil
 }
 
 func (a *ACMEEngine) FinalizeOrder(orderID, csrPEM, intermediateID string, pqcHybrid bool) (*ACMEOrder, *IssuedBundle, error) {
-	a.mu.RLock()
-	order, ok := a.orders[orderID]
-	a.mu.RUnlock()
+	return a.FinalizeOrderWithTTL(orderID, csrPEM, intermediateID, pqcHybrid, 90)
+}
+
+func (a *ACMEEngine) FinalizeOrderWithTTL(orderID, csrPEM, intermediateID string, pqcHybrid bool, ttlDays int) (*ACMEOrder, *IssuedBundle, error) {
+	order, ok := a.GetOrder(orderID)
 	if !ok {
 		return nil, nil, errors.New("acme: order not found")
+	}
+	if ttlDays <= 0 {
+		ttlDays = 90
 	}
 
 	caID := intermediateID
@@ -187,7 +205,7 @@ func (a *ACMEEngine) FinalizeOrder(orderID, csrPEM, intermediateID string, pqcHy
 		Profile:        ProfileTLSServer,
 		CommonName:     order.Identifiers[0],
 		DNSNames:       order.Identifiers,
-		TTLDays:        90,
+		TTLDays:        ttlDays,
 		Algorithm:      alg,
 		CSRPEM:         csrPEM,
 		IssuedBy:       "acme-v2",
@@ -200,11 +218,16 @@ func (a *ACMEEngine) FinalizeOrder(orderID, csrPEM, intermediateID string, pqcHy
 	order.Status = "valid"
 	order.CertificatePEM = bundle.Certificate.CertificatePEM + "\n" + bundle.CAChainPEM
 	order.CertificateID = bundle.Certificate.ID
+	a.orders[order.ID] = order
 	a.mu.Unlock()
+	a.persistOrder(order)
 	return order, bundle, nil
 }
 
 func (a *ACMEEngine) ListOrders() []*ACMEOrder {
+	if dbOrders, ok := a.listOrdersFromDB(); ok {
+		return dbOrders
+	}
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 	out := make([]*ACMEOrder, 0, len(a.orders))
@@ -215,6 +238,9 @@ func (a *ACMEEngine) ListOrders() []*ACMEOrder {
 }
 
 func (a *ACMEEngine) GetOrder(id string) (*ACMEOrder, bool) {
+	if dbOrder, ok := a.loadOrderFromDB(id); ok {
+		return dbOrder, true
+	}
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 	o, ok := a.orders[id]
