@@ -92,9 +92,13 @@ func TestACMERFC8555_JWSAndEABFlow(t *testing.T) {
 		"contact":                []string{"mailto:ops@corp.internal"},
 		"externalAccountBinding": eabJWS,
 	})
-	hdr, payload, _, err := engine.VerifyJWS(regBody, false)
+	hdr, payload, _, err := engine.VerifyJWS(regBody, false, "https://ck.local/api/acme/new-account")
 	if err != nil {
 		t.Fatalf("VerifyJWS new-account: %v", err)
+	}
+	// Replaying the same JWS must fail due to one-time Replay-Nonce consumption
+	if _, _, _, replayErr := engine.VerifyJWS(regBody, false, "https://ck.local/api/acme/new-account"); replayErr == nil {
+		t.Fatalf("expected Replay-Nonce replay to be rejected")
 	}
 	acct, err := engine.RegisterAccountJWS(hdr, payload)
 	if err != nil {
@@ -110,7 +114,7 @@ func TestACMERFC8555_JWSAndEABFlow(t *testing.T) {
 	}, map[string]interface{}{
 		"identifiers": []map[string]string{{"type": "dns", "value": "payments.default.svc"}},
 	})
-	_, _, resolvedAcct, err := engine.VerifyJWS(orderReq, true)
+	_, _, resolvedAcct, err := engine.VerifyJWS(orderReq, true, "https://ck.local/api/acme/new-order")
 	if err != nil || resolvedAcct.ID != acct.ID {
 		t.Fatalf("VerifyJWS kid: err=%v acct=%v", err, resolvedAcct)
 	}

@@ -212,6 +212,31 @@ func (h *Handler) hasResourcePermissionAny(username, resourceType, action string
 		return false
 	}
 
+	// Workload Identity principals evaluate directly against workload_trust_rules
+	// (no role_bindings race condition; deleting or disabling a rule revokes access immediately).
+	if strings.HasPrefix(username, "workload:") {
+		parts := strings.SplitN(username, ":", 3)
+		if len(parts) < 2 || h.DB == nil {
+			return false
+		}
+		var rule WorkloadTrustRule
+		if err := h.DB.Model(&rule).Where("id = ? AND enabled = true", parts[1]).First(); err != nil {
+			return false
+		}
+		b := models.RoleBinding{
+			Role:             rule.Role,
+			ResourceType:     rule.ResourceType,
+			ResourcePatterns: rule.ResourcePatterns,
+			Actions:          rule.Actions,
+		}
+		for _, tgt := range targets {
+			if BindingAllows(b, resourceType, action, tgt) {
+				return true
+			}
+		}
+		return false
+	}
+
 	var bindings []models.RoleBinding
 	err := h.DB.Model(&bindings).Where("principal_id = ?", username).Select()
 	if err != nil {

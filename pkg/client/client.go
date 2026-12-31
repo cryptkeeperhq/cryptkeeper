@@ -27,10 +27,11 @@ type Client struct {
 	baseURL    string
 	httpClient *http.Client
 
-	mu       sync.RWMutex
-	token    string
-	dekCache map[string]cachedDEK
-	dekTTL   time.Duration
+	mu           sync.RWMutex
+	token        string
+	dekCache     map[string]cachedDEK
+	decryptCache map[string]cachedDEK
+	dekTTL       time.Duration
 }
 
 type cachedDEK struct {
@@ -62,11 +63,12 @@ func WithDEKCacheTTL(d time.Duration) Option {
 // New creates a new CryptKeeper SDK client.
 func New(baseURL, token string, opts ...Option) *Client {
 	c := &Client{
-		baseURL:    strings.TrimRight(baseURL, "/"),
-		token:      strings.TrimSpace(token),
-		httpClient: &http.Client{Timeout: 15 * time.Second},
-		dekCache:   make(map[string]cachedDEK),
-		dekTTL:     5 * time.Minute,
+		baseURL:      strings.TrimRight(baseURL, "/"),
+		token:        strings.TrimSpace(token),
+		httpClient:   &http.Client{Timeout: 15 * time.Second},
+		dekCache:     make(map[string]cachedDEK),
+		decryptCache: make(map[string]cachedDEK),
+		dekTTL:       5 * time.Minute,
 	}
 	for _, opt := range opts {
 		opt(c)
@@ -180,18 +182,14 @@ func (c *Client) EnvelopeEncrypt(ctx context.Context, kekID string, plaintext, a
 	}, nil
 }
 
-// EnvelopeDecrypt unwraps the DEK via CryptKeeper KMS and decrypts the local AES-256-GCM payload.
+// EnvelopeDecrypt unwraps the DEK via CryptKeeper KMS (with optional TTL cache) and decrypts the local AES-256-GCM payload.
 func (c *Client) EnvelopeDecrypt(ctx context.Context, blob *EnvelopeBlob, aad []byte) ([]byte, error) {
-	if blob == nil || blob.WrappedDEK == "" || blob.KeyID == "" {
+	if blob == nil || blob.Version != 1 || blob.WrappedDEK == "" || blob.KeyID == "" {
 		return nil, errors.New("client: invalid envelope blob")
 	}
-	dekB64, err := c.Decrypt(ctx, blob.KeyID, blob.WrappedDEK)
+	dek, err := c.unwrapDEK(ctx, blob.KeyID, blob.WrappedDEK)
 	if err != nil {
-		return nil, fmt.Errorf("client: unwrap DEK: %w", err)
-	}
-	dek, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(dekB64)))
-	if err != nil {
-		return nil, fmt.Errorf("client: decode DEK: %w", err)
+		return nil, err
 	}
 	nonce, err := base64.StdEncoding.DecodeString(blob.Nonce)
 	if err != nil {
@@ -209,7 +207,41 @@ func (c *Client) EnvelopeDecrypt(ctx context.Context, blob *EnvelopeBlob, aad []
 	if err != nil {
 		return nil, err
 	}
+	if len(nonce) != gcm.NonceSize() {
+		return nil, fmt.Errorf("client: invalid GCM nonce length %d (expected %d)", len(nonce), gcm.NonceSize())
+	}
 	return gcm.Open(nil, nonce, ct, aad)
+}
+
+func (c *Client) unwrapDEK(ctx context.Context, keyID, wrappedDEK string) ([]byte, error) {
+	cacheKey := keyID + "|" + wrappedDEK
+	now := time.Now()
+	if c.dekTTL > 0 {
+		c.mu.RLock()
+		if cached, ok := c.decryptCache[cacheKey]; ok && now.Before(cached.expiresAt) {
+			raw := make([]byte, len(cached.raw))
+			copy(raw, cached.raw)
+			c.mu.RUnlock()
+			return raw, nil
+		}
+		c.mu.RUnlock()
+	}
+	dekB64, err := c.Decrypt(ctx, keyID, wrappedDEK)
+	if err != nil {
+		return nil, fmt.Errorf("client: unwrap DEK: %w", err)
+	}
+	dek, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(dekB64)))
+	if err != nil {
+		return nil, fmt.Errorf("client: decode DEK: %w", err)
+	}
+	if c.dekTTL > 0 {
+		cp := make([]byte, len(dek))
+		copy(cp, dek)
+		c.mu.Lock()
+		c.decryptCache[cacheKey] = cachedDEK{raw: cp, expiresAt: now.Add(c.dekTTL)}
+		c.mu.Unlock()
+	}
+	return dek, nil
 }
 
 func (c *Client) getOrCreateDEK(ctx context.Context, kekID string) ([]byte, string, error) {

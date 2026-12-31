@@ -474,6 +474,10 @@ func (h *Handler) GetSecretsBundle(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		seen[s.Key] = true
+		if s.IsOneTime {
+			// Burn-after-reading secrets must be explicitly consumed via GetSecretVersion
+			continue
+		}
 		if s.ExpiresAt != nil && now.After(*s.ExpiresAt) {
 			continue
 		}
@@ -484,9 +488,12 @@ func (h *Handler) GetSecretsBundle(w http.ResponseWriter, r *http.Request) {
 		bundle[s.Key] = val
 	}
 
-	_ = h.recordWAL("SECRETS_BUNDLE_READ", "secrets"+nsPath, actorFromRequest(r), map[string]interface{}{
+	if err := h.recordWAL("SECRETS_BUNDLE_READ", "secrets"+nsPath, actorFromRequest(r), map[string]interface{}{
 		"count": len(bundle),
-	})
+	}); err != nil {
+		http.Error(w, "audit WAL failure: "+err.Error(), http.StatusServiceUnavailable)
+		return
+	}
 	respondWithJSON(w, bundle)
 }
 

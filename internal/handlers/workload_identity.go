@@ -14,8 +14,10 @@ import (
 	"io"
 	"math/big"
 	"net/http"
+	"net/url"
 	"path"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/cryptkeeperhq/cryptkeeper/internal/models"
@@ -48,6 +50,16 @@ type WorkloadTrustRule struct {
 	CreatedAt        time.Time `json:"created_at" pg:"created_at"`
 }
 
+type cachedJWKS struct {
+	doc       *jwksDoc
+	expiresAt time.Time
+}
+
+var (
+	workloadJWKSMu    sync.RWMutex
+	workloadJWKSCache = make(map[string]cachedJWKS)
+)
+
 func initWorkloadTrustTable(db *pg.DB) {
 	if db == nil {
 		return
@@ -72,6 +84,19 @@ func initWorkloadTrustTable(db *pg.DB) {
 			created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 		);
 	`)
+}
+
+func validateHTTPSURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Host == "" {
+		return errors.New("must be a valid https:// URL")
+	}
+	host := strings.ToLower(u.Hostname())
+	// Block cloud instance metadata endpoints (SSRF protection)
+	if host == "169.254.169.254" || host == "metadata.google.internal" || host == "169.254.170.2" {
+		return errors.New("metadata endpoints are not permitted as OIDC issuers or JWKS URIs")
+	}
+	return nil
 }
 
 func (h *Handler) ListWorkloadRules(w http.ResponseWriter, r *http.Request) {
@@ -108,6 +133,18 @@ func (h *Handler) CreateWorkloadRule(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "name, issuer, subject_pattern, and role are required", http.StatusBadRequest)
 		return
 	}
+	issuer := strings.TrimRight(strings.TrimSpace(body.Issuer), "/")
+	if err := validateHTTPSURL(issuer); err != nil {
+		http.Error(w, "invalid issuer: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	jwksURI := strings.TrimSpace(body.JWKSURI)
+	if jwksURI != "" {
+		if err := validateHTTPSURL(jwksURI); err != nil {
+			http.Error(w, "invalid jwks_uri: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+	}
 	if body.Audience == "" {
 		body.Audience = "cryptkeeper"
 	}
@@ -130,8 +167,8 @@ func (h *Handler) CreateWorkloadRule(w http.ResponseWriter, r *http.Request) {
 	rule := &WorkloadTrustRule{
 		ID:               uuid.New().String(),
 		Name:             strings.TrimSpace(body.Name),
-		Issuer:           strings.TrimRight(strings.TrimSpace(body.Issuer), "/"),
-		JWKSURI:          strings.TrimSpace(body.JWKSURI),
+		Issuer:           issuer,
+		JWKSURI:          jwksURI,
 		StaticJWKSJSON:   strings.TrimSpace(body.StaticJWKSJSON),
 		Audience:         strings.TrimSpace(body.Audience),
 		SubjectPattern:   strings.TrimSpace(body.SubjectPattern),
@@ -162,12 +199,17 @@ func (h *Handler) DeleteWorkloadRule(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	workloadJWKSMu.Lock()
+	delete(workloadJWKSCache, id)
+	workloadJWKSMu.Unlock()
 	_ = h.recordWAL("WORKLOAD_RULE_DELETE", "workload/"+id, actorFromRequest(r), nil)
 	w.WriteHeader(http.StatusNoContent)
 }
 
 // WorkloadLogin exchanges a verified external OIDC JWT (Kubernetes Projected ServiceAccount,
 // GitHub Actions OIDC, GitLab CI, etc.) for a short-lived scoped CryptKeeper JWT.
+// Permissions are evaluated directly against workload_trust_rules (zero role_bindings race,
+// instant revocation when a rule is deleted or disabled).
 func (h *Handler) WorkloadLogin(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Rule string `json:"rule"`
@@ -194,24 +236,7 @@ func (h *Handler) WorkloadLogin(w http.ResponseWriter, r *http.Request) {
 
 	sub, _ := claims["sub"].(string)
 	subDigest := sha256.Sum256([]byte(rule.Issuer + "|" + sub))
-	principal := fmt.Sprintf("workload:%s:%s", rule.Name, hex.EncodeToString(subDigest[:6]))
-
-	// Ensure scoped RBAC binding exists for this workload principal
-	if h.DB != nil {
-		_, _ = h.DB.Model((*models.RoleBinding)(nil)).Where("principal_id = ?", principal).Delete()
-		_, _ = h.DB.Model(&models.RoleBinding{
-			ID:               uuid.New().String(),
-			TenantID:         rule.TenantID,
-			PrincipalType:    "user",
-			PrincipalID:      principal,
-			Role:             rule.Role,
-			ResourceType:     rule.ResourceType,
-			ResourcePatterns: rule.ResourcePatterns,
-			Actions:          rule.Actions,
-			CreatedBy:        "workload-federation:" + rule.Name,
-			CreatedAt:        time.Now().UTC(),
-		}).Insert()
-	}
+	principal := fmt.Sprintf("workload:%s:%s", rule.ID, hex.EncodeToString(subDigest[:6]))
 
 	ttl := time.Duration(rule.TokenTTLMinutes) * time.Minute
 	if ttl <= 0 {
@@ -265,15 +290,36 @@ func fetchWorkloadJWKS(rule *WorkloadTrustRule) (*jwksDoc, error) {
 		}
 		return &doc, nil
 	}
+
+	now := time.Now()
+	workloadJWKSMu.RLock()
+	if cached, ok := workloadJWKSCache[rule.ID]; ok && now.Before(cached.expiresAt) {
+		workloadJWKSMu.RUnlock()
+		return cached.doc, nil
+	}
+	workloadJWKSMu.RUnlock()
+
+	client := &http.Client{
+		Timeout: 8 * time.Second,
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+
 	jwksURL := rule.JWKSURI
-	client := &http.Client{Timeout: 8 * time.Second}
 	if jwksURL == "" {
 		discURL := strings.TrimRight(rule.Issuer, "/") + "/.well-known/openid-configuration"
+		if err := validateHTTPSURL(discURL); err != nil {
+			return nil, err
+		}
 		resp, err := client.Get(discURL)
 		if err != nil {
 			return nil, fmt.Errorf("oidc discovery failed: %w", err)
 		}
 		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return nil, fmt.Errorf("oidc discovery returned HTTP %d", resp.StatusCode)
+		}
 		var disc struct {
 			JWKSURI string `json:"jwks_uri"`
 		}
@@ -282,14 +328,26 @@ func fetchWorkloadJWKS(rule *WorkloadTrustRule) (*jwksDoc, error) {
 		}
 		jwksURL = disc.JWKSURI
 	}
+	if err := validateHTTPSURL(jwksURL); err != nil {
+		return nil, fmt.Errorf("invalid jwks_uri: %w", err)
+	}
 	resp, err := client.Get(jwksURL)
 	if err != nil {
 		return nil, fmt.Errorf("fetch jwks failed: %w", err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("jwks endpoint returned HTTP %d", resp.StatusCode)
+	}
 	var doc jwksDoc
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&doc); err != nil {
 		return nil, fmt.Errorf("decode jwks failed: %w", err)
+	}
+
+	if rule.ID != "" {
+		workloadJWKSMu.Lock()
+		workloadJWKSCache[rule.ID] = cachedJWKS{doc: &doc, expiresAt: now.Add(5 * time.Minute)}
+		workloadJWKSMu.Unlock()
 	}
 	return &doc, nil
 }
@@ -320,7 +378,10 @@ func verifyExternalWorkloadJWT(rawJWT string, rule *WorkloadTrustRule) (jwt.MapC
 			xb, err1 := base64.RawURLEncoding.DecodeString(k.X)
 			yb, err2 := base64.RawURLEncoding.DecodeString(k.Y)
 			if curve != nil && err1 == nil && err2 == nil {
-				pub = &ecdsa.PublicKey{Curve: curve, X: new(big.Int).SetBytes(xb), Y: new(big.Int).SetBytes(yb)}
+				x, y := new(big.Int).SetBytes(xb), new(big.Int).SetBytes(yb)
+				if curve.IsOnCurve(x, y) {
+					pub = &ecdsa.PublicKey{Curve: curve, X: x, Y: y}
+				}
 			}
 		}
 		if pub != nil {
@@ -344,12 +405,19 @@ func verifyExternalWorkloadJWT(rawJWT string, rule *WorkloadTrustRule) (jwt.MapC
 			if pub, found := keyMap[kid]; found {
 				return pub, nil
 			}
+			return nil, fmt.Errorf("unknown JWK kid %q", kid)
 		}
 		if firstKey != nil {
 			return firstKey, nil
 		}
 		return nil, errors.New("no matching JWK found")
-	}, jwt.WithIssuer(rule.Issuer), jwt.WithAudience(rule.Audience))
+	},
+		jwt.WithIssuer(rule.Issuer),
+		jwt.WithAudience(rule.Audience),
+		jwt.WithExpirationRequired(),
+		jwt.WithIssuedAt(),
+		jwt.WithLeeway(30*time.Second),
+	)
 	if err != nil || !tok.Valid {
 		return nil, fmt.Errorf("invalid workload JWT: %w", err)
 	}
@@ -368,7 +436,6 @@ func matchSubjectGlob(pattern, value string) bool {
 	if pattern == "*" {
 		return true
 	}
-	// Support prefix wildcard (e.g. "system:serviceaccount:payments:*") and standard path.Match
 	if strings.HasSuffix(pattern, "*") && !strings.ContainsAny(pattern[:len(pattern)-1], "*?[") {
 		return strings.HasPrefix(value, pattern[:len(pattern)-1])
 	}

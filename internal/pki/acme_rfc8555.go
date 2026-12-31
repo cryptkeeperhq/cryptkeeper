@@ -2,6 +2,8 @@ package pki
 
 import (
 	"crypto"
+	"crypto/aes"
+	"crypto/cipher"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
@@ -25,6 +27,7 @@ import (
 
 // ACMEEABKey represents an RFC 8555 §7.3.4 External Account Binding credential
 // used by cert-manager ClusterIssuers, certbot, and lego to register against CryptKeeper.
+// HMACKeyB64 is returned once on creation; in PostgreSQL it is stored barrier-encrypted ("enc:...").
 type ACMEEABKey struct {
 	tableName      struct{}  `pg:"acme_eab_keys"`
 	KID            string    `json:"kid" pg:"kid,pk"`
@@ -62,7 +65,7 @@ type acmeOrderRow struct {
 	CreatedAt       time.Time `pg:"created_at"`
 }
 
-// AttachDB attaches PostgreSQL persistence to ACMEEngine so accounts, EAB keys, and
+// AttachDB attaches PostgreSQL persistence to ACMEEngine so accounts, EAB keys, nonces, and
 // orders survive restarts and work seamlessly across multi-replica HA pods.
 func (a *ACMEEngine) AttachDB(db *pg.DB) {
 	if db == nil {
@@ -99,14 +102,95 @@ func (a *ACMEEngine) AttachDB(db *pg.DB) {
 			expires_at TIMESTAMPTZ NOT NULL,
 			created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 		);
+		CREATE TABLE IF NOT EXISTS acme_nonces (
+			nonce TEXT PRIMARY KEY,
+			expires_at TIMESTAMPTZ NOT NULL
+		);
 	`)
 	a.mu.Lock()
 	a.db = db
 	a.mu.Unlock()
 }
 
+func (a *ACMEEngine) encryptEABSecret(kid, plaintextB64 string) (string, error) {
+	if a.pki == nil {
+		return plaintextB64, nil
+	}
+	sealed, err := a.pki.sealKey([]byte(plaintextB64), "acme:eab:"+kid)
+	if err != nil {
+		return "", err
+	}
+	return "enc:" + base64.StdEncoding.EncodeToString(sealed), nil
+}
+
+func (a *ACMEEngine) decryptEABSecret(kid, stored string) (string, error) {
+	if !strings.HasPrefix(stored, "enc:") {
+		return stored, nil
+	}
+	if a.pki == nil {
+		return "", errors.New("acme: PKI barrier unavailable")
+	}
+	bk, err := a.pki.currentBarrierKey()
+	if err != nil {
+		return "", err
+	}
+	raw, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(stored, "enc:"))
+	if err != nil {
+		return "", err
+	}
+	block, err := aes.NewCipher(bk)
+	if err != nil {
+		return "", err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return "", err
+	}
+	if len(raw) < gcm.NonceSize() {
+		return "", errors.New("acme: corrupt encrypted EAB key")
+	}
+	plain, err := gcm.Open(nil, raw[:gcm.NonceSize()], raw[gcm.NonceSize():], []byte("acme:eab:"+kid))
+	if err != nil {
+		return "", err
+	}
+	return string(plain), nil
+}
+
+// consumeNonce atomically validates and consumes a one-time RFC 8555 Replay-Nonce.
+func (a *ACMEEngine) consumeNonce(nonce string) error {
+	nonce = strings.TrimSpace(nonce)
+	if nonce == "" {
+		return errors.New("acme: missing Replay-Nonce in JWS header")
+	}
+	a.mu.RLock()
+	db := a.db
+	a.mu.RUnlock()
+
+	if db != nil {
+		res, err := db.Exec(`DELETE FROM acme_nonces WHERE nonce = ? AND expires_at > NOW()`, nonce)
+		if err != nil {
+			return fmt.Errorf("acme: nonce verification failed: %w", err)
+		}
+		if res.RowsAffected() == 0 {
+			return errors.New("acme: badNonce (invalid, expired, or already used)")
+		}
+		return nil
+	}
+
+	now := time.Now().UTC()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	exp, ok := a.nonces[nonce]
+	if !ok || now.After(exp) {
+		delete(a.nonces, nonce)
+		return errors.New("acme: badNonce (invalid, expired, or already used)")
+	}
+	delete(a.nonces, nonce)
+	return nil
+}
+
 // CreateEABKey mints a new RFC 8555 External Account Binding credential (kid + 32-byte base64url HMAC key).
-// The HMAC key is returned once in the response and should be stored in a Kubernetes Secret for cert-manager.
+// The HMAC key is returned once in the response and stored encrypted under the PKI barrier key.
 func (a *ACMEEngine) CreateEABKey(name, intermediateID string, pqcHybrid bool, maxTTLDays int, actor string) (*ACMEEABKey, error) {
 	if strings.TrimSpace(name) == "" {
 		return nil, errors.New("acme: EAB key name is required")
@@ -119,11 +203,20 @@ func (a *ACMEEngine) CreateEABKey(name, intermediateID string, pqcHybrid bool, m
 		return nil, err
 	}
 	kidBytes := make([]byte, 8)
-	_, _ = rand.Read(kidBytes)
-	key := &ACMEEABKey{
-		KID:            fmt.Sprintf("ck-eab-%x", kidBytes),
+	if _, err := rand.Read(kidBytes); err != nil {
+		return nil, err
+	}
+	kid := fmt.Sprintf("ck-eab-%x", kidBytes)
+	plainHMAC := base64.RawURLEncoding.EncodeToString(rawHMAC)
+	encHMAC, err := a.encryptEABSecret(kid, plainHMAC)
+	if err != nil {
+		return nil, fmt.Errorf("acme: encrypt EAB secret: %w", err)
+	}
+
+	stored := &ACMEEABKey{
+		KID:            kid,
 		Name:           strings.TrimSpace(name),
-		HMACKeyB64:     base64.RawURLEncoding.EncodeToString(rawHMAC),
+		HMACKeyB64:     encHMAC,
 		IntermediateID: strings.TrimSpace(intermediateID),
 		PQCHybrid:      pqcHybrid,
 		MaxTTLDays:     maxTTLDays,
@@ -134,26 +227,29 @@ func (a *ACMEEngine) CreateEABKey(name, intermediateID string, pqcHybrid bool, m
 	if a.eabKeys == nil {
 		a.eabKeys = make(map[string]*ACMEEABKey)
 	}
-	a.eabKeys[key.KID] = key
+	a.eabKeys[stored.KID] = stored
 	db := a.db
 	a.mu.Unlock()
 
 	if db != nil {
-		if _, err := db.Model(key).Insert(); err != nil {
+		if _, err := db.Model(stored).Insert(); err != nil {
 			return nil, fmt.Errorf("acme: persist EAB key: %w", err)
 		}
 	}
-	return key, nil
+
+	resp := *stored
+	resp.HMACKeyB64 = plainHMAC
+	return &resp, nil
 }
 
-// ListEABKeys returns all EAB credentials with their HMAC secrets redacted.
+// ListEABKeys returns all EAB credentials with their HMAC secrets redacted (never nil JSON).
 func (a *ACMEEngine) ListEABKeys() []*ACMEEABKey {
 	a.mu.RLock()
 	db := a.db
 	a.mu.RUnlock()
 
 	if db != nil {
-		var rows []*ACMEEABKey
+		rows := make([]*ACMEEABKey, 0)
 		if err := db.Model(&rows).Order("created_at DESC").Select(); err == nil {
 			for _, r := range rows {
 				r.HMACKeyB64 = ""
@@ -192,16 +288,26 @@ func (a *ACMEEngine) lookupEABKey(kid string) (*ACMEEABKey, error) {
 	db := a.db
 	k := a.eabKeys[kid]
 	a.mu.RUnlock()
+	var found *ACMEEABKey
 	if db != nil {
 		var row ACMEEABKey
 		if err := db.Model(&row).Where("kid = ?", kid).First(); err == nil {
-			return &row, nil
+			found = &row
 		}
 	}
-	if k != nil {
-		return k, nil
+	if found == nil && k != nil {
+		cp := *k
+		found = &cp
 	}
-	return nil, fmt.Errorf("acme: unknown EAB key ID %q", kid)
+	if found == nil {
+		return nil, fmt.Errorf("acme: unknown EAB key ID %q", kid)
+	}
+	dec, err := a.decryptEABSecret(found.KID, found.HMACKeyB64)
+	if err != nil {
+		return nil, err
+	}
+	found.HMACKeyB64 = dec
+	return found, nil
 }
 
 // ============================================================================
@@ -255,11 +361,12 @@ func parseJWKPublicKey(jwkBytes []byte) (crypto.PublicKey, error) {
 		if err != nil {
 			return nil, err
 		}
-		return &ecdsa.PublicKey{
-			Curve: curve,
-			X:     new(big.Int).SetBytes(xb),
-			Y:     new(big.Int).SetBytes(yb),
-		}, nil
+		x := new(big.Int).SetBytes(xb)
+		y := new(big.Int).SetBytes(yb)
+		if !curve.IsOnCurve(x, y) {
+			return nil, errors.New("acme: EC JWK point is not on curve")
+		}
+		return &ecdsa.PublicKey{Curve: curve, X: x, Y: y}, nil
 	case "RSA":
 		nb, err := base64.RawURLEncoding.DecodeString(j.N)
 		if err != nil {
@@ -269,10 +376,12 @@ func parseJWKPublicKey(jwkBytes []byte) (crypto.PublicKey, error) {
 		if err != nil {
 			return nil, err
 		}
-		return &rsa.PublicKey{
-			N: new(big.Int).SetBytes(nb),
-			E: int(new(big.Int).SetBytes(eb).Int64()),
-		}, nil
+		n := new(big.Int).SetBytes(nb)
+		e := int(new(big.Int).SetBytes(eb).Int64())
+		if n.BitLen() < 2048 || e < 3 || e%2 == 0 {
+			return nil, errors.New("acme: RSA JWK must be >= 2048 bits with valid odd exponent")
+		}
+		return &rsa.PublicKey{N: n, E: e}, nil
 	case "OKP":
 		if j.Crv != "Ed25519" {
 			return nil, fmt.Errorf("acme: unsupported OKP curve %q", j.Crv)
@@ -340,14 +449,30 @@ func verifyJWSSignature(alg string, pub crypto.PublicKey, signingInput, sig []by
 	}
 }
 
-func jwkThumbprint(jwkBytes []byte) string {
-	h := sha256.Sum256(jwkBytes)
-	return base64.RawURLEncoding.EncodeToString(h[:])
+// canonicalJWKThumbprint computes an RFC 7638 SHA-256 JWK thumbprint independent of JSON key order or whitespace.
+func canonicalJWKThumbprint(jwkBytes []byte) (string, error) {
+	var j rawJWK
+	if err := json.Unmarshal(jwkBytes, &j); err != nil {
+		return "", fmt.Errorf("acme: invalid JWK for thumbprint: %w", err)
+	}
+	var canonical string
+	switch j.Kty {
+	case "EC":
+		canonical = fmt.Sprintf(`{"crv":%q,"kty":"EC","x":%q,"y":%q}`, j.Crv, j.X, j.Y)
+	case "RSA":
+		canonical = fmt.Sprintf(`{"e":%q,"kty":"RSA","n":%q}`, j.E, j.N)
+	case "OKP":
+		canonical = fmt.Sprintf(`{"crv":%q,"kty":"OKP","x":%q}`, j.Crv, j.X)
+	default:
+		return "", fmt.Errorf("acme: unsupported JWK kty %q", j.Kty)
+	}
+	h := sha256.Sum256([]byte(canonical))
+	return base64.RawURLEncoding.EncodeToString(h[:]), nil
 }
 
-// VerifyJWS verifies an RFC 8555 JWS request, returning the decoded header, payload bytes,
-// and resolved account (when authenticated via kid).
-func (a *ACMEEngine) VerifyJWS(rawBody []byte, requireAccount bool) (*JWSProtectedHeader, []byte, *ACMEAccount, error) {
+// VerifyJWS verifies an RFC 8555 JWS request: validates signature, one-time Replay-Nonce,
+// expected request URL (when non-empty), kid/jwk exclusivity, and active account status.
+func (a *ACMEEngine) VerifyJWS(rawBody []byte, requireAccount bool, expectedURL string) (*JWSProtectedHeader, []byte, *ACMEAccount, error) {
 	var msg JWSMessage
 	if err := json.Unmarshal(rawBody, &msg); err != nil {
 		return nil, nil, nil, fmt.Errorf("acme: malformed JWS body: %w", err)
@@ -360,6 +485,16 @@ func (a *ACMEEngine) VerifyJWS(rawBody []byte, requireAccount bool) (*JWSProtect
 	if err := json.Unmarshal(protBytes, &hdr); err != nil {
 		return nil, nil, nil, errors.New("acme: invalid protected header JSON")
 	}
+	if hdr.KID != "" && len(hdr.JWK) > 0 {
+		return nil, nil, nil, errors.New("acme: JWS header must not contain both kid and jwk")
+	}
+	if expectedURL != "" && hdr.URL != expectedURL {
+		return nil, nil, nil, fmt.Errorf("acme: JWS url mismatch (got %q, expected %q)", hdr.URL, expectedURL)
+	}
+	if err := a.consumeNonce(hdr.Nonce); err != nil {
+		return nil, nil, nil, err
+	}
+
 	var payloadBytes []byte
 	if msg.Payload != "" {
 		payloadBytes, err = base64.RawURLEncoding.DecodeString(msg.Payload)
@@ -383,6 +518,9 @@ func (a *ACMEEngine) VerifyJWS(rawBody []byte, requireAccount bool) (*JWSProtect
 		if err != nil {
 			return nil, nil, nil, err
 		}
+		if acct.Status != "valid" {
+			return nil, nil, nil, errors.New("acme: account is not valid")
+		}
 		pub, err = parseJWKPublicKey([]byte(acct.JWKJSON))
 		if err != nil {
 			return nil, nil, nil, err
@@ -403,8 +541,8 @@ func (a *ACMEEngine) VerifyJWS(rawBody []byte, requireAccount bool) (*JWSProtect
 	return &hdr, payloadBytes, acct, nil
 }
 
-// RegisterAccountJWS validates an RFC 8555 new-account JWS request (with mandatory External Account Binding)
-// and persists the ACME account.
+// RegisterAccountJWS validates an RFC 8555 new-account JWS request (with mandatory External Account Binding
+// cryptographically bound to the outer JWK thumbprint and URL) and persists the ACME account.
 func (a *ACMEEngine) RegisterAccountJWS(hdr *JWSProtectedHeader, payloadBytes []byte) (*ACMEAccount, error) {
 	if len(hdr.JWK) == 0 {
 		return nil, errors.New("acme: new-account requires embedded jwk")
@@ -423,7 +561,7 @@ func (a *ACMEEngine) RegisterAccountJWS(hdr *JWSProtectedHeader, payloadBytes []
 		return nil, errors.New("acme: externalAccountBinding (EAB) is required to register an ACME account")
 	}
 
-	// Verify EAB inner JWS (HS256 signed by the EAB HMAC key, binding outer JWK)
+	// Verify EAB inner JWS (HS256 signed by the EAB HMAC key, binding outer JWK & URL per RFC 8555 §7.3.4)
 	eab := body.ExternalAccountBinding
 	eabProtBytes, err := base64.RawURLEncoding.DecodeString(eab.Protected)
 	if err != nil {
@@ -436,6 +574,25 @@ func (a *ACMEEngine) RegisterAccountJWS(hdr *JWSProtectedHeader, payloadBytes []
 	if eabHdr.Alg != "HS256" || eabHdr.KID == "" {
 		return nil, errors.New("acme: EAB must use HS256 with a valid kid")
 	}
+	if hdr.URL != "" && eabHdr.URL != hdr.URL {
+		return nil, errors.New("acme: EAB protected url does not match outer request url")
+	}
+	eabPayloadBytes, err := base64.RawURLEncoding.DecodeString(eab.Payload)
+	if err != nil {
+		return nil, errors.New("acme: invalid EAB payload encoding")
+	}
+	outerThumb, err := canonicalJWKThumbprint(hdr.JWK)
+	if err != nil {
+		return nil, err
+	}
+	eabThumb, err := canonicalJWKThumbprint(eabPayloadBytes)
+	if err != nil {
+		return nil, fmt.Errorf("acme: EAB payload is not a valid JWK: %w", err)
+	}
+	if !hmac.Equal([]byte(outerThumb), []byte(eabThumb)) {
+		return nil, errors.New("acme: EAB payload JWK does not match outer account JWK")
+	}
+
 	eabKey, err := a.lookupEABKey(eabHdr.KID)
 	if err != nil {
 		return nil, err
@@ -457,12 +614,11 @@ func (a *ACMEEngine) RegisterAccountJWS(hdr *JWSProtectedHeader, payloadBytes []
 		return nil, errors.New("acme: EAB HMAC verification failed")
 	}
 
-	thumb := jwkThumbprint(hdr.JWK)
 	contactRaw, _ := json.Marshal(body.Contact)
 	acct := &ACMEAccount{
 		ID:            uuid.New().String(),
 		EABKID:        eabKey.KID,
-		JWKThumbprint: thumb,
+		JWKThumbprint: outerThumb,
 		JWKJSON:       string(hdr.JWK),
 		ContactJSON:   string(contactRaw),
 		Status:        "valid",

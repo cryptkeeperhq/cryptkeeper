@@ -137,8 +137,25 @@ func (a *ACMEEngine) NewNonce() string {
 	b := make([]byte, 16)
 	_, _ = rand.Read(b)
 	n := hex.EncodeToString(b)
+	exp := time.Now().UTC().Add(15 * time.Minute)
+	a.mu.RLock()
+	db := a.db
+	a.mu.RUnlock()
+	if db != nil {
+		_, _ = db.Exec(`DELETE FROM acme_nonces WHERE expires_at <= NOW()`)
+		_, _ = db.Exec(`INSERT INTO acme_nonces (nonce, expires_at) VALUES (?, ?)`, n, exp)
+		return n
+	}
 	a.mu.Lock()
-	a.nonces[n] = time.Now().UTC().Add(15 * time.Minute)
+	if len(a.nonces) > 4096 {
+		now := time.Now().UTC()
+		for k, v := range a.nonces {
+			if now.After(v) {
+				delete(a.nonces, k)
+			}
+		}
+	}
+	a.nonces[n] = exp
 	a.mu.Unlock()
 	return n
 }
@@ -174,6 +191,12 @@ func (a *ACMEEngine) FinalizeOrderWithTTL(orderID, csrPEM, intermediateID string
 	order, ok := a.GetOrder(orderID)
 	if !ok {
 		return nil, nil, errors.New("acme: order not found")
+	}
+	if order.Status != "ready" {
+		return nil, nil, fmt.Errorf("acme: order is in state %q (expected ready)", order.Status)
+	}
+	if time.Now().UTC().After(order.ExpiresAt) {
+		return nil, nil, errors.New("acme: order has expired")
 	}
 	if ttlDays <= 0 {
 		ttlDays = 90

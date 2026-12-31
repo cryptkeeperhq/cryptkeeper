@@ -380,7 +380,7 @@ func (h *Handler) NewHandler() *mux.Router {
 	router.HandleFunc("/openapi.json", h.OpenAPISpec).Methods("GET")
 	router.HandleFunc("/register", h.RegisterUser).Methods("POST")
 	router.HandleFunc("/auth/user", h.AuthenticateUser).Methods("POST")
-	router.HandleFunc("/auth/workload/login", h.WorkloadLogin).Methods("POST")
+	router.Handle("/auth/workload/login", h.RequireUnsealed(http.HandlerFunc(h.WorkloadLogin))).Methods("POST")
 	router.HandleFunc("/auth/oidc/providers", h.ListPublicOIDCProviders).Methods("GET")
 	router.HandleFunc("/auth/oidc/{id}/login", h.StartOIDCLogin).Methods("GET")
 	router.HandleFunc("/auth/oidc/{id}/callback", h.OIDCCallback).Methods("GET")
@@ -612,7 +612,7 @@ func (h *Handler) NewHandler() *mux.Router {
 	dbCredsRouter.Handle("/roles", h.RequirePermission("secret", "list", http.HandlerFunc(h.ListDynamicDBRoles))).Methods("GET")
 	dbCredsRouter.Handle("/roles", h.RequirePermission("system", "admin", http.HandlerFunc(h.CreateDynamicDBRole))).Methods("POST")
 	dbCredsRouter.Handle("/roles/{name}", h.RequirePermission("system", "admin", http.HandlerFunc(h.DeleteDynamicDBRole))).Methods("DELETE")
-	dbCredsRouter.Handle("/roles/{name}/creds", h.RequirePermission("secret", "read", http.HandlerFunc(h.MintDynamicDBCreds))).Methods("POST")
+	dbCredsRouter.Handle("/roles/{name}/creds", http.HandlerFunc(h.MintDynamicDBCreds)).Methods("POST")
 	dbCredsRouter.Handle("/leases", h.RequirePermission("audit", "read", http.HandlerFunc(h.ListDynamicDBLeases))).Methods("GET")
 	dbCredsRouter.Handle("/leases/{id}", h.RequirePermission("system", "admin", http.HandlerFunc(h.RevokeDynamicDBLease))).Methods("DELETE")
 

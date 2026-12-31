@@ -295,7 +295,7 @@ func (h *Handler) ACMENewAccount(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		hdr, payload, _, err := h.ACME.VerifyJWS(raw, false)
+		hdr, payload, _, err := h.ACME.VerifyJWS(raw, false, base+"/new-account")
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusUnauthorized)
 			return
@@ -343,7 +343,7 @@ func (h *Handler) ACMENewOrder(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		_, payload, acct, err := h.ACME.VerifyJWS(raw, true)
+		_, payload, acct, err := h.ACME.VerifyJWS(raw, true, base+"/new-order")
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusUnauthorized)
 			return
@@ -400,9 +400,12 @@ func (h *Handler) ACMENewOrder(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) ACMEGetOrder(w http.ResponseWriter, r *http.Request) {
 	base := acmeBaseURL(r)
 	orderID := mux.Vars(r)["id"]
+	var jwsAcct *pki.ACMEAccount
 	if isACMEJWSRequest(r) {
 		raw, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
-		if _, _, _, err := h.ACME.VerifyJWS(raw, true); err != nil {
+		var err error
+		_, _, jwsAcct, err = h.ACME.VerifyJWS(raw, true, base+"/order/"+orderID)
+		if err != nil {
 			http.Error(w, err.Error(), http.StatusUnauthorized)
 			return
 		}
@@ -412,6 +415,10 @@ func (h *Handler) ACMEGetOrder(w http.ResponseWriter, r *http.Request) {
 	order, ok := h.ACME.GetOrder(orderID)
 	if !ok {
 		http.Error(w, "acme: order not found", http.StatusNotFound)
+		return
+	}
+	if jwsAcct != nil && order.AccountID != "" && order.AccountID != jwsAcct.ID {
+		http.Error(w, "acme: order belongs to another account", http.StatusForbidden)
 		return
 	}
 	rfcIDs := make([]map[string]string, 0, len(order.Identifiers))
@@ -433,10 +440,14 @@ func (h *Handler) ACMEGetOrder(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) ACMEGetAuthz(w http.ResponseWriter, r *http.Request) {
+	base := acmeBaseURL(r)
 	orderID := mux.Vars(r)["id"]
+	var jwsAcct *pki.ACMEAccount
 	if isACMEJWSRequest(r) {
 		raw, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
-		if _, _, _, err := h.ACME.VerifyJWS(raw, true); err != nil {
+		var err error
+		_, _, jwsAcct, err = h.ACME.VerifyJWS(raw, true, base+"/authz/"+orderID)
+		if err != nil {
 			http.Error(w, err.Error(), http.StatusUnauthorized)
 			return
 		}
@@ -446,6 +457,10 @@ func (h *Handler) ACMEGetAuthz(w http.ResponseWriter, r *http.Request) {
 	order, ok := h.ACME.GetOrder(orderID)
 	if !ok {
 		http.Error(w, "acme: authorization not found", http.StatusNotFound)
+		return
+	}
+	if jwsAcct != nil && order.AccountID != "" && order.AccountID != jwsAcct.ID {
+		http.Error(w, "acme: authorization belongs to another account", http.StatusForbidden)
 		return
 	}
 	cn := ""
@@ -478,9 +493,18 @@ func (h *Handler) ACMEFinalizeOrder(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		_, payload, acct, err := h.ACME.VerifyJWS(raw, true)
+		_, payload, acct, err := h.ACME.VerifyJWS(raw, true, base+"/finalize/"+orderID)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusUnauthorized)
+			return
+		}
+		existingOrder, exists := h.ACME.GetOrder(orderID)
+		if !exists {
+			http.Error(w, "acme: order not found", http.StatusNotFound)
+			return
+		}
+		if existingOrder.AccountID != "" && existingOrder.AccountID != acct.ID {
+			http.Error(w, "acme: order belongs to another account", http.StatusForbidden)
 			return
 		}
 		if err := json.Unmarshal(payload, &body); err != nil {
@@ -488,11 +512,11 @@ func (h *Handler) ACMEFinalizeOrder(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		subID, pqc, eabTTL := h.ACME.EABDefaultsForAccount(acct)
-		if body.IntermediateID == "" {
+		if subID != "" {
 			body.IntermediateID = subID
 		}
-		if !body.PQCHybrid {
-			body.PQCHybrid = pqc
+		if pqc {
+			body.PQCHybrid = true
 		}
 		ttlDays = eabTTL
 	} else {
@@ -548,10 +572,14 @@ func (h *Handler) ACMEFinalizeOrder(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) ACMEGetCert(w http.ResponseWriter, r *http.Request) {
+	base := acmeBaseURL(r)
 	orderID := mux.Vars(r)["id"]
+	var jwsAcct *pki.ACMEAccount
 	if isACMEJWSRequest(r) {
 		raw, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
-		if _, _, _, err := h.ACME.VerifyJWS(raw, true); err != nil {
+		var err error
+		_, _, jwsAcct, err = h.ACME.VerifyJWS(raw, true, base+"/cert/"+orderID)
+		if err != nil {
 			http.Error(w, err.Error(), http.StatusUnauthorized)
 			return
 		}
@@ -561,6 +589,10 @@ func (h *Handler) ACMEGetCert(w http.ResponseWriter, r *http.Request) {
 	order, ok := h.ACME.GetOrder(orderID)
 	if !ok || order.CertificatePEM == "" {
 		http.Error(w, "acme: certificate not ready", http.StatusNotFound)
+		return
+	}
+	if jwsAcct != nil && order.AccountID != "" && order.AccountID != jwsAcct.ID {
+		http.Error(w, "acme: certificate belongs to another account", http.StatusForbidden)
 		return
 	}
 	w.Header().Set("Replay-Nonce", h.ACME.NewNonce())

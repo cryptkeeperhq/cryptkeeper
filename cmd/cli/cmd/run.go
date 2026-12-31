@@ -31,8 +31,17 @@ Example:
 			if len(runPaths) == 0 {
 				return errors.New("at least one --path namespace is required")
 			}
-			env := append([]string{}, os.Environ()...)
-			injected := 0
+			envMap := make(map[string]string)
+			for _, kv := range os.Environ() {
+				if idx := strings.IndexByte(kv, '='); idx > 0 {
+					k := kv[:idx]
+					// Scrub CryptKeeper auth tokens from child process environment
+					if k == "CRYPTKEEPER_TOKEN" || k == "CK_TOKEN" {
+						continue
+					}
+					envMap[k] = kv[idx+1:]
+				}
+			}
 			for _, ns := range runPaths {
 				raw, err := doAPI("GET", "/secrets/bundle?path="+url.QueryEscape(ns), nil)
 				if err != nil {
@@ -47,9 +56,15 @@ Example:
 					if uppercase {
 						envKey = strings.ToUpper(strings.ReplaceAll(strings.ReplaceAll(k, "-", "_"), ".", "_"))
 					}
-					env = append(env, envKey+"="+v)
-					injected++
+					if strings.ContainsAny(envKey, "=\x00") || envKey == "" {
+						return fmt.Errorf("invalid environment variable name %q", envKey)
+					}
+					envMap[envKey] = v
 				}
+			}
+			env := make([]string, 0, len(envMap))
+			for k, v := range envMap {
+				env = append(env, k+"="+v)
 			}
 
 			child := exec.Command(args[0], args[1:]...)

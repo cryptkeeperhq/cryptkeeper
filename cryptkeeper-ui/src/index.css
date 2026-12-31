@@ -77,6 +77,7 @@ html.light .ck-backdrop {
   position: relative;
   border-left: 2px solid transparent;
   transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+  font-weight: 12px!important;
 }
 .ck-nav-item-active {
   border-left: 2px solid #0078d4;

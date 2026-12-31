@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -178,17 +179,29 @@ func main() {
 	certsDir := flag.String("certs-dir", envOr("CK_CERTS_DIR", "/var/run/cryptkeeper/certs"), "Output directory for enrolled TLS certs")
 	interval := flag.Duration("interval", 30*time.Second, "Sync interval in sidecar mode")
 	once := flag.Bool("once", envOr("CK_ONCE", "false") == "true", "Run once and exit (Kubernetes initContainer mode)")
+	caCertFile := flag.String("ca-cert", envOr("CK_CA_CERT", ""), "Optional PEM CA bundle for verifying CryptKeeper server TLS")
 	insecure := flag.Bool("insecure", envOr("CK_INSECURE_TLS", "false") == "true", "Skip TLS verification (local dev only)")
 	flag.Parse()
+
+	tlsCfg := &tls.Config{InsecureSkipVerify: *insecure}
+	if *caCertFile != "" {
+		pemData, err := os.ReadFile(*caCertFile)
+		if err != nil {
+			log.Fatalf("[agent] failed to read --ca-cert %s: %v", *caCertFile, err)
+		}
+		pool := x509.NewCertPool()
+		if !pool.AppendCertsFromPEM(pemData) {
+			log.Fatalf("[agent] no valid CA certificates in %s", *caCertFile)
+		}
+		tlsCfg.RootCAs = pool
+	}
 
 	client := &agentClient{
 		addr:  *addr,
 		token: *token,
 		http: &http.Client{
-			Timeout: 15 * time.Second,
-			Transport: &http.Transport{
-				TLSClientConfig: &tls.Config{InsecureSkipVerify: *insecure},
-			},
+			Timeout:   15 * time.Second,
+			Transport: &http.Transport{TLSClientConfig: tlsCfg},
 		},
 	}
 
