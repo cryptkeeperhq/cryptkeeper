@@ -86,13 +86,13 @@ html.light .ck-backdrop {
 }
 html.light .ck-nav-item-active {
   border-left: 2px solid #0078d4 !important;
-  background-color: rgba(0, 120, 212, 0.08) !important;
-  color: #0063b1 !important;
-  font-weight: 600;
+  background-color: rgba(0, 120, 212, 0.16) !important;
+  color: #60a5fa !important;
+  font-weight: 500;
 }
 html.light .ck-nav-item:not(.ck-nav-item-active):hover {
-  background-color: #f4f6f9 !important;
-  color: #101828 !important;
+  background-color: rgba(255, 255, 255, 0.06) !important;
+  color: #ffffff !important;
 }
 
 /* Clerk-inspired secondary left sub-navigation rail inside settings & governance pages */
@@ -138,8 +138,10 @@ html.light .bg-slate-900\/40 {
 }
 
 html.light aside.ck-sidebar {
-  background-color: #fcfcfd !important;
+  background-color: #0b0f17 !important;
+  border-color: #1e293b !important;
   box-shadow: none !important;
+  color: #e2e8f0 !important;
 }
 
 html.light header.ck-topbar {
@@ -345,4 +347,71 @@ html.light .cli-drawer-dark .hover\:text-white:hover {
 
 html.light .cli-drawer-dark .hover\:text-slate-200:hover {
   color: #e2e8f0 !important;
+}
+
+/* Keep the primary left navigation sidebar permanently dark in both themes */
+html.light aside.ck-sidebar .text-white,
+html.light aside.ck-sidebar .text-slate-100 {
+  color: #f8fafc !important;
+}
+
+html.light aside.ck-sidebar .text-slate-200 {
+  color: #e2e8f0 !important;
+}
+
+html.light aside.ck-sidebar .text-slate-300 {
+  color: #cbd5e1 !important;
+}
+
+html.light aside.ck-sidebar .text-slate-400 {
+  color: #94a3b8 !important;
+}
+
+html.light aside.ck-sidebar .text-slate-500 {
+  color: #64748b !important;
+}
+
+html.light aside.ck-sidebar .text-indigo-300 {
+  color: #60a5fa !important;
+}
+
+html.light aside.ck-sidebar .text-emerald-400 {
+  color: #34d399 !important;
+}
+
+html.light aside.ck-sidebar .text-amber-400 {
+  color: #fbbf24 !important;
+}
+
+html.light aside.ck-sidebar .bg-slate-950\/70 {
+  background-color: #111827 !important;
+  color: #94a3b8 !important;
+}
+
+html.light aside.ck-sidebar .bg-slate-800\/80 {
+  background-color: #1e293b !important;
+  color: #94a3b8 !important;
+}
+
+html.light aside.ck-sidebar .bg-indigo-500\/10 {
+  background-color: rgba(0, 120, 212, 0.16) !important;
+}
+
+html.light aside.ck-sidebar .border-slate-800,
+html.light aside.ck-sidebar .border-slate-800\/80,
+html.light aside.ck-sidebar .border-slate-800\/70 {
+  border-color: #1e293b !important;
+}
+
+html.light aside.ck-sidebar .border-indigo-500\/20 {
+  border-color: rgba(0, 120, 212, 0.35) !important;
+}
+
+html.light aside.ck-sidebar .hover\:bg-slate-800:hover,
+html.light aside.ck-sidebar .hover\:bg-slate-800\/50:hover {
+  background-color: rgba(255, 255, 255, 0.06) !important;
+}
+
+html.light aside.ck-sidebar .hover\:text-white:hover {
+  color: #ffffff !important;
 }
