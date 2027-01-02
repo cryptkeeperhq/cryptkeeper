@@ -1,0 +1,86 @@
+# External Secrets Operator (ESO) demo: bulk-syncs /apps/demo in one HTTP call
+# via GET /api/secrets/bundle into native K8s Secret/demo-synced-secrets.
+#
+# Note on local dev TLS:
+#   In local Rancher Desktop dev mode, CryptKeeper's self-signed cert SAN is localhost/127.0.0.1,
+#   so this sandbox routes through the in-cluster nginx proxy (cryptkeeper-ui:3000 -> cryptkeeper:8000).
+#   In production with a real cluster TLS cert, point url to:
+#     https://cryptkeeper.cryptkeeper.svc.cluster.local:8000/api/secrets/bundle?path={{ .remoteRef.key }}
+#   and set `caBundle` on the webhook provider.
+apiVersion: external-secrets.io/v1
+kind: SecretStore
+metadata:
+  name: cryptkeeper-vault-bundle
+  namespace: cryptkeeper-demo
+spec:
+  provider:
+    webhook:
+      url: "http://cryptkeeper-ui.cryptkeeper.svc.cluster.local:3000/api/secrets/bundle?path={{ .remoteRef.key }}"
+      method: GET
+      headers:
+        Authorization: "Bearer {{ .token.token }}"
+      secrets:
+        - name: token
+          secretRef:
+            name: cryptkeeper-eso-token
+            key: token
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: demo-app-secrets
+  namespace: cryptkeeper-demo
+spec:
+  refreshInterval: 1m
+  secretStoreRef:
+    name: cryptkeeper-vault-bundle
+    kind: SecretStore
+  target:
+    name: demo-synced-secrets
+    creationPolicy: Owner
+  dataFrom:
+    - extract:
+        key: /apps/demo
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: eso-consumer
+  namespace: cryptkeeper-demo
+  labels:
+    app: eso-consumer
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: eso-consumer
+  template:
+    metadata:
+      labels:
+        app: eso-consumer
+    spec:
+      serviceAccountName: demo-eso
+      containers:
+        - name: app
+          image: alpine:3.21
+          envFrom:
+            - secretRef:
+                name: demo-synced-secrets
+          command:
+            - /bin/sh
+            - -c
+            - |
+              while true; do
+                PRESENT=""
+                for k in db_host api_key feature_flag; do
+                  eval "v=\${$k:-}"
+                  if [ -n "$v" ]; then PRESENT="$PRESENT $k(set)"; else PRESENT="$PRESENT $k(missing)"; fi
+                done
+                echo "[eso-consumer] envFrom Secret/demo-synced-secrets:$PRESENT"
+                sleep 30
+              done
+          readinessProbe:
+            exec:
+              command: ["/bin/sh", "-c", "test -n \"$db_host\" && test -n \"$api_key\""]
+            initialDelaySeconds: 2
+            periodSeconds: 5

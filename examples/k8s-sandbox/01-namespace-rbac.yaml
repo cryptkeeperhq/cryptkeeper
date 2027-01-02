@@ -1,0 +1,24 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: cryptkeeper-demo
+  labels:
+    app.kubernetes.io/part-of: cryptkeeper-sandbox
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: demo-workload
+  namespace: cryptkeeper-demo
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: demo-agent
+  namespace: cryptkeeper-demo
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: demo-eso
+  namespace: cryptkeeper-demo

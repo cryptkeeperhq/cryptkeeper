@@ -1,0 +1,73 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: agent-sidecar-demo
+  namespace: cryptkeeper-demo
+  labels:
+    app: agent-sidecar-demo
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: agent-sidecar-demo
+  template:
+    metadata:
+      labels:
+        app: agent-sidecar-demo
+    spec:
+      serviceAccountName: demo-agent
+      containers:
+        # Sidecar: zero static tokens — exchanges projected K8s SA JWT via Workload Identity
+        - name: cryptkeeper-agent
+          image: cryptkeeper-server:local
+          imagePullPolicy: IfNotPresent
+          command:
+            - /app/cryptkeeper-agent
+            - --addr=https://cryptkeeper.cryptkeeper.svc.cluster.local:8000
+            - --workload-rule=k8s-demo-agent
+            - --workload-jwt-file=/var/run/secrets/cryptkeeper/token
+            - --namespaces=/apps/demo
+            - --secrets-dir=/var/run/cryptkeeper/secrets
+            - --interval=30s
+            - --insecure
+          volumeMounts:
+            - name: ck-secrets
+              mountPath: /var/run/cryptkeeper/secrets
+            - name: ck-jwt
+              mountPath: /var/run/secrets/cryptkeeper
+              readOnly: true
+        # Consumer app: reads synced files from RAM-backed emptyDir with zero CryptKeeper SDK code
+        - name: app
+          image: alpine:3.21
+          command:
+            - /bin/sh
+            - -c
+            - |
+              echo "[agent-sidecar-demo] waiting for /var/run/cryptkeeper/secrets/secrets.env..."
+              while [ ! -f /var/run/cryptkeeper/secrets/secrets.env ]; do sleep 1; done
+              while true; do
+                KEYS=$(cut -d= -f1 /var/run/cryptkeeper/secrets/secrets.env | tr '\n' ' ')
+                FILES=$(ls -1 /var/run/cryptkeeper/secrets | tr '\n' ' ')
+                echo "[agent-sidecar-demo] synced files=[$FILES] env_keys=[$KEYS]"
+                sleep 30
+              done
+          readinessProbe:
+            exec:
+              command: ["test", "-s", "/var/run/cryptkeeper/secrets/secrets.json"]
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          volumeMounts:
+            - name: ck-secrets
+              mountPath: /var/run/cryptkeeper/secrets
+              readOnly: true
+      volumes:
+        - name: ck-secrets
+          emptyDir:
+            medium: Memory
+        - name: ck-jwt
+          projected:
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  audience: cryptkeeper
+                  expirationSeconds: 600
